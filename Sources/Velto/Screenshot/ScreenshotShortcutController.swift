@@ -36,9 +36,10 @@ final class ScreenshotShortcutController: @unchecked Sendable {
   func handleKeyDown(event: CGEvent, normalizedFlags raw: UInt64) -> Bool {
     lock.lock(); let shortcut = triggerShortcut; lock.unlock()
     guard let shortcut else { return false }
-    guard event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else { return false }
     let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
     guard keyCode == shortcut.keyCode, raw == shortcut.modifierFlags else { return false }
+    // 按住不放的重复按键也吞掉(只是不再触发),否则会漏给前台 App 一串按键。
+    guard event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else { return true }
     DispatchQueue.main.async { ScreenshotController.shared.beginSession() }
     return true
   }

@@ -135,9 +135,6 @@ struct SwitcherPreferences: Codable, Equatable {
     /// 总开关。关掉后 Cmd+Tab 会还给系统原生 switcher。
     var enabled: Bool
 
-    /// 切换器调试日志开关(默认关)。开启后只写 ~/Library/Logs/Velto/switcher-debug.log,
-    /// 不影响其它模块。带默认值,旧配置无此字段时解码回退到 false。
-    var debugLoggingEnabled: Bool = false
 
     /// 触发快捷键。nil 表示用户没设,回退到 Cmd+Tab。
     var triggerShortcut: Shortcut?
@@ -214,7 +211,6 @@ struct SwitcherPreferences: Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = Self.defaults
         enabled = try c.decodeField(Bool.self, forKey: .enabled, in: decoder) ?? d.enabled
-        debugLoggingEnabled = try c.decodeField(Bool.self, forKey: .debugLoggingEnabled, in: decoder) ?? d.debugLoggingEnabled
         triggerShortcut = try c.decodeField(Shortcut.self, forKey: .triggerShortcut, in: decoder) ?? d.triggerShortcut
         appsToShow = try c.decodeField(SwitcherAppsScope.self, forKey: .appsToShow, in: decoder) ?? d.appsToShow
         spacesToShow = try c.decodeField(SwitcherSpacesScope.self, forKey: .spacesToShow, in: decoder) ?? d.spacesToShow

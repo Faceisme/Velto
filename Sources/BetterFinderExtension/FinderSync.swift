@@ -23,7 +23,9 @@ final class FinderSync: FIFinderSync {
             queue: .main
         ) { notification in
             if let volumeURL = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL {
-                FIFinderSyncController.default().directoryURLs.insert(volumeURL)
+                // directoryURLs 是 `Set<URL>!`,启动时没取到已挂载卷就一直是 nil,直接 insert 会崩。
+                let controller = FIFinderSyncController.default()
+                controller.directoryURLs = (controller.directoryURLs ?? []).union([volumeURL])
                 BetterFinderDebugLog.log("volume mounted url=\(volumeURL.path)")
             }
         }

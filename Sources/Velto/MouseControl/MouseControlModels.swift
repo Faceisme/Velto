@@ -250,7 +250,6 @@ struct MouseAppRule: Codable, Identifiable, Equatable {
 
 struct MouseControlPreferences: Codable, Equatable {
     var enabled: Bool
-    var debugLoggingEnabled: Bool
     var scroll: MouseScrollProfile
     var hotkeys: MouseScrollHotkeys
     var appRules: [MouseAppRule]
@@ -258,14 +257,12 @@ struct MouseControlPreferences: Codable, Equatable {
 
     init(
         enabled: Bool,
-        debugLoggingEnabled: Bool,
         scroll: MouseScrollProfile,
         hotkeys: MouseScrollHotkeys,
         appRules: [MouseAppRule],
         buttonBindings: [MouseButtonBinding]
     ) {
         self.enabled = enabled
-        self.debugLoggingEnabled = debugLoggingEnabled
         self.scroll = scroll
         self.hotkeys = hotkeys
         self.appRules = appRules
@@ -275,7 +272,6 @@ struct MouseControlPreferences: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         enabled = try container.decodeField(Bool.self, forKey: .enabled, in: decoder) ?? Self.defaults.enabled
-        debugLoggingEnabled = try container.decodeField(Bool.self, forKey: .debugLoggingEnabled, in: decoder) ?? Self.defaults.debugLoggingEnabled
         scroll = try container.decodeField(MouseScrollProfile.self, forKey: .scroll, in: decoder) ?? Self.defaults.scroll
         hotkeys = try container.decodeField(MouseScrollHotkeys.self, forKey: .hotkeys, in: decoder) ?? Self.defaults.hotkeys
         appRules = try container.decodeField([MouseAppRule].self, forKey: .appRules, in: decoder) ?? Self.defaults.appRules
@@ -284,7 +280,6 @@ struct MouseControlPreferences: Codable, Equatable {
 
     static let defaults = MouseControlPreferences(
         enabled: true,
-        debugLoggingEnabled: false,
         scroll: .defaults,
         hotkeys: .defaults,
         appRules: [],

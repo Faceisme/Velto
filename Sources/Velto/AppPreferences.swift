@@ -6,9 +6,6 @@ struct AppPreferences: Codable, Equatable {
     /// 窗口管理(拖窗 / 内容缩放 / 窗口快捷键)总开关。关掉只停这三项,不影响手势 /
     /// 鼠标控制。带默认值,旧配置(无此字段)解码时按 `decodeField` 回退到 true。
     var windowManagementEnabled: Bool = true
-    /// 窗口管理调试日志开关。默认关,关闭时日志路径零文件开销。开启后写
-    /// ~/Library/Logs/Velto/window-management.log,记录 move/resize 目标定位决策。
-    var windowManagementDebugLoggingEnabled: Bool = false
     /// 网络监控(菜单栏网速 + 进程/连接面板)开关。默认开。
     var networkMonitorEnabled: Bool = true
     var showTrail: Bool
@@ -17,8 +14,8 @@ struct AppPreferences: Codable, Equatable {
     var gestureTimeoutSeconds: Double
     /// 开启后,手势进行中"来回乱划几下"会立即判为无效并取消,无需等待超时。
     var scribbleCancelEnabled: Bool
-    /// 调试模式总开关(默认关)。开启后诊断日志(如手势轨迹)会写入
-    /// ~/Library/Logs/Velto/,便于排查与迭代;关闭时几乎零开销。
+    /// 调试日志总开关(默认关),在通用设置页。开启后所有模块的诊断日志都写入
+    /// ~/Library/Logs/Velto/;关闭时几乎零开销。各模块不再有自己的开关。
     var debugLoggingEnabled: Bool
     var gestureTargetPolicy: GestureTargetPolicy
     var windowMoveModifierFlags: UInt64
@@ -84,7 +81,6 @@ struct AppPreferences: Codable, Equatable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         gesturesEnabled = try container.decodeField(Bool.self, forKey: .gesturesEnabled, in: decoder) ?? Self.defaults.gesturesEnabled
         windowManagementEnabled = try container.decodeField(Bool.self, forKey: .windowManagementEnabled, in: decoder) ?? Self.defaults.windowManagementEnabled
-        windowManagementDebugLoggingEnabled = try container.decodeField(Bool.self, forKey: .windowManagementDebugLoggingEnabled, in: decoder) ?? Self.defaults.windowManagementDebugLoggingEnabled
         networkMonitorEnabled = try container.decodeField(Bool.self, forKey: .networkMonitorEnabled, in: decoder) ?? Self.defaults.networkMonitorEnabled
         showTrail = try container.decodeField(Bool.self, forKey: .showTrail, in: decoder) ?? Self.defaults.showTrail
         showMenuBarIcon = try container.decodeField(Bool.self, forKey: .showMenuBarIcon, in: decoder) ?? Self.defaults.showMenuBarIcon

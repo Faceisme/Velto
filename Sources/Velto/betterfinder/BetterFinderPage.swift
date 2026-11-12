@@ -102,9 +102,8 @@ struct BetterFinderPage: View {
             }
 
             DebugSection(
-                isOn: bind(\.debugLoggingEnabled),
                 logURL: BetterFinderDebugLog.fileURL,
-                help: "排查 Finder 工具栏和右键菜单时打开,日志写入 betterfinder-debug.log。",
+                help: "增强 Finder 的日志单独写在扩展自己的目录里(betterfinder-debug.log);开关在「通用 → 调试日志」。",
                 clear: { BetterFinderDebugLog.clear() }
             )
         }

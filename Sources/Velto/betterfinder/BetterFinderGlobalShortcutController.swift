@@ -45,27 +45,22 @@ final class BetterFinderGlobalShortcutController: @unchecked Sendable {
             BetterFinderDebugLog.log("shortcut ignored reason=disabled")
             return false
         }
-        guard event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else {
+        let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
+        let action: BetterFinderQuickAction
+        if matches(preferences.openTerminalShortcut, keyCode: keyCode, normalizedFlags: raw) {
+            action = .openDefaultTerminal
+        } else if matches(preferences.openEditorShortcut, keyCode: keyCode, normalizedFlags: raw) {
+            action = .openDefaultEditor
+        } else if matches(preferences.copyPathShortcut, keyCode: keyCode, normalizedFlags: raw) {
+            action = .copyPathToClipboard
+        } else {
             return false
         }
-
-        let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
-        if matches(preferences.openTerminalShortcut, keyCode: keyCode, normalizedFlags: raw) {
-            BetterFinderDebugLog.log("shortcut matched action=openDefaultTerminal keyCode=\(keyCode) flags=\(raw)")
-            perform(.openDefaultTerminal, preferences: preferences)
-            return true
-        }
-        if matches(preferences.openEditorShortcut, keyCode: keyCode, normalizedFlags: raw) {
-            BetterFinderDebugLog.log("shortcut matched action=openDefaultEditor keyCode=\(keyCode) flags=\(raw)")
-            perform(.openDefaultEditor, preferences: preferences)
-            return true
-        }
-        if matches(preferences.copyPathShortcut, keyCode: keyCode, normalizedFlags: raw) {
-            BetterFinderDebugLog.log("shortcut matched action=copyPathToClipboard keyCode=\(keyCode) flags=\(raw)")
-            perform(.copyPathToClipboard, preferences: preferences)
-            return true
-        }
-        return false
+        // 按住不放的重复按键也吞掉(只是不再执行),否则会漏给前台 App 一串按键。
+        guard event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else { return true }
+        BetterFinderDebugLog.log("shortcut matched action=\(action) keyCode=\(keyCode) flags=\(raw)")
+        perform(action, preferences: preferences)
+        return true
     }
 
     private func matches(

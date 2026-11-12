@@ -35,8 +35,6 @@ final class InputSourceSwitchController {
   func start() {
     guard !running else { return }
     running = true
-    let prefs = ConfigStore.shared.preferences.inputSourceSwitch
-    InputSourceSwitchDebugLog.setEnabled(prefs.debugLoggingEnabled)
 
     monitor.browserDetectionEnabled = {
       let p = ConfigStore.shared.preferences.inputSourceSwitch
@@ -80,7 +78,6 @@ final class InputSourceSwitchController {
     // 显式跳回主线程再访问 monitor / 偏好状态。
     Task { @MainActor [weak self] in
       guard let self else { return }
-      InputSourceSwitchDebugLog.setEnabled(ConfigStore.shared.preferences.inputSourceSwitch.debugLoggingEnabled)
       // 偏好变更后清空 runtime cache:否则 restorePreviouslyUsed 模式下旧缓存会
       // 一直命中、绕过用户刚改的规则,导致"新配的规则不生效"。代价是会话内
       // "上次用过的输入法"记忆被重置,但语义更可预期。

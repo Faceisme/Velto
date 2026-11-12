@@ -46,8 +46,9 @@ final class DoNotDisturbSwitch: @unchecked Sendable {
   func turnOn(preferKeyboard: Bool, shortcut: String) -> Outcome {
     if preferKeyboard, let hotkey = Self.systemHotkey(), let active = Self.focusActive() {
       if active {
+        // 上次关闭失败留下的那次勿扰还是我们的,接着管,用完照样关。
+        if ownedByUs { return .done(via: "沿用上次打开的勿扰") }
         FocusAutomationDebugLog.log("专注本来就开着,不动")
-        ownedByUs = false
         return .alreadyOn
       }
       if Self.press(hotkey, expectActive: true) {
@@ -65,20 +66,23 @@ final class DoNotDisturbSwitch: @unchecked Sendable {
 
   func turnOff(preferKeyboard: Bool, shortcut: String) -> Outcome {
     guard ownedByUs else { return .skipped }
-    ownedByUs = false
     if preferKeyboard, let hotkey = Self.systemHotkey(), let active = Self.focusActive() {
       if !active {
         FocusAutomationDebugLog.log("勿扰已经被关掉了,不动")
+        ownedByUs = false
         return .skipped
       }
       if Self.press(hotkey, expectActive: false) {
+        ownedByUs = false
         return .done(via: "系统快捷键")
       }
       FocusAutomationDebugLog.log("系统快捷键按下后勿扰没关闭,退回快捷指令")
     }
+    // 关失败时记号留着:勿扰还开着、还是我们开的,下次用完或重启后接着关。
     if let error = FocusAutomationController.runShortcut(shortcut) {
       return .failed(error)
     }
+    ownedByUs = false
     return .done(via: "快捷指令")
   }
 

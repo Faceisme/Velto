@@ -22,6 +22,7 @@ final class ScreenCleanController {
   private var keyMonitor: Any?
   private var hotKey: GlobalHotKey?
   private var activity: NSObjectProtocol?
+  private var screenObserver: NSObjectProtocol?
   private var unlock = MacAssistantPreferences.defaults.screenCleanUnlockShortcut
   private var unlockModifiers: UInt64 = 0
 
@@ -40,20 +41,15 @@ final class ScreenCleanController {
       NSSound.beep()
       return
     }
-    for screen in NSScreen.screens {
-      let hint = NSTextField(labelWithString: "擦屏中 · 按 \(unlock.displayName) 解锁")
-      hint.font = .systemFont(ofSize: 15)
-      hint.textColor = NSColor(white: 1, alpha: 0.45)
-      hint.sizeToFit()
-      hint.setFrameOrigin(NSPoint(x: (screen.frame.width - hint.frame.width) / 2, y: 60))
-      let window = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
-      window.level = .screenSaver
-      window.backgroundColor = .black
-      window.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary]
-      window.contentView?.addSubview(hint)
-      window.orderFrontRegardless()
-      windows.append(window)
-      hints.append(hint)
+    coverScreens()
+    // 擦到一半插拔显示器 / 改分辨率:新屏幕没有黑窗,键盘却还锁着。按新的屏幕重铺。
+    screenObserver = NotificationCenter.default.addObserver(
+      forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated {
+        self?.coverScreens()
+        self?.flashHint()
+      }
     }
     NSCursor.hide()
     // 黑屏期间别让显示器自己睡过去 —— 醒来可能直接掉进锁屏。
@@ -71,11 +67,36 @@ final class ScreenCleanController {
     flashHint()
   }
 
+  /// 每块屏幕铺一层黑窗,已有的先撤掉。
+  private func coverScreens() {
+    windows.forEach { $0.orderOut(nil) }
+    windows = []
+    hints = []
+    for screen in NSScreen.screens {
+      let hint = NSTextField(labelWithString: "擦屏中 · 按 \(unlock.displayName) 解锁")
+      hint.font = .systemFont(ofSize: 15)
+      hint.textColor = NSColor(white: 1, alpha: 0.45)
+      hint.sizeToFit()
+      hint.setFrameOrigin(NSPoint(x: (screen.frame.width - hint.frame.width) / 2, y: 60))
+      let window = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
+      window.level = .screenSaver
+      window.backgroundColor = .black
+      window.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary]
+      window.contentView?.addSubview(hint)
+      window.orderFrontRegardless()
+      windows.append(window)
+      hints.append(hint)
+    }
+  }
+
   private func stop() {
     guard isActive else { return }
     isActive = false
-    tap?.stop()
+    // 等 tap 线程退出再放手,回调拿的是不持有引用的 host。
+    tap?.stop(waitForThread: true)
     tap = nil
+    if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+    screenObserver = nil
     if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
     keyMonitor = nil
     hotKey = nil

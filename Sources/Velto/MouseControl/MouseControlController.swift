@@ -45,7 +45,6 @@ final class MouseControlController: @unchecked Sendable {
     private var cachedBundleID: String?
 
     func updatePreferences(_ preferences: MouseControlPreferences) {
-        MouseScrollDebugLogger.shared.setEnabled(preferences.debugLoggingEnabled)
         enabledFlag.store(preferences.enabled, ordering: .relaxed)
         lock.lock()
         self.preferences = preferences

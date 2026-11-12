@@ -29,6 +29,10 @@ final class FocusAutomationController {
   /// 每个 App 上一次的判断依据,变了才写日志。
   @ObservationIgnored private var lastDiagnosis: [String: String] = [:]
   @ObservationIgnored private var running = false
+  /// 后台正在查各 App 状态;期间又有人要评估就记到 probeAgain。
+  @ObservationIgnored private var probing = false
+  @ObservationIgnored private var probeAgain = false
+  private static let probeQueue = DispatchQueue(label: "com.velto.focus.probe", qos: .utility)
   /// 跑快捷指令是阻塞调用,放串行队列保证「打开」「关闭」按顺序执行。
   @ObservationIgnored private let shortcutQueue = DispatchQueue(label: "com.velto.focus.shortcuts")
   /// 只在 shortcutQueue 上用。
@@ -41,11 +45,11 @@ final class FocusAutomationController {
   /// 单次 `shortcuts` 命令的上限。快捷指令卡住(比如弹了要确认的对话框)时不能一直等。
   nonisolated private static let shortcutsTimeout: TimeInterval = 15
   /// 小于这个尺寸的窗口(工具条、浮动面板)不算。
-  private static let minWindowSide: CGFloat = 200
-  /// 主线程上的 AX 读取,目标 App 卡死时最多拖这么久。
-  private static let axTimeout: Float = 0.25
+  nonisolated private static let minWindowSide: CGFloat = 200
+  /// 单次 AX 读取的上限,目标 App 卡死时最多等这么久(在后台队列上等)。
+  nonisolated private static let axTimeout: Float = 0.25
   /// 播放器防止显示器睡眠时持有的断言类型(Movist Pro 叫 "Movist Playing")。
-  private static let playbackAssertionTypes: Set<String> = [
+  nonisolated private static let playbackAssertionTypes: Set<String> = [
     kIOPMAssertionTypePreventUserIdleDisplaySleep as String,
     kIOPMAssertionTypeNoDisplaySleep as String,
   ]
@@ -59,7 +63,6 @@ final class FocusAutomationController {
   func start() {
     guard !running else { return }
     running = true
-    FocusAutomationDebugLog.setEnabled(prefs.debugLoggingEnabled)
     NotificationCenter.default.addObserver(
       self, selector: #selector(preferencesChanged(_:)),
       name: .configStoreDidChange, object: ConfigStore.shared
@@ -115,7 +118,6 @@ final class FocusAutomationController {
 
   @objc private func preferencesChanged(_ note: Notification) {
     guard note.preferencesChange?.changed(\.focusAutomation) == true else { return }
-    FocusAutomationDebugLog.setEnabled(prefs.debugLoggingEnabled)
     // 改了设置(比如换了快捷指令名)就允许失败的「打开」再试一次。
     if !focusApplied {
       attemptedOn = false
@@ -151,49 +153,98 @@ final class FocusAutomationController {
 
   // MARK: - 评估
 
+  /// 这一轮要查的 App。进程号在主线程上取,窗口 / 文件 / 播放状态放后台查。
+  private struct ProbeTarget: Sendable {
+    let app: FocusAutomationApp
+    let pids: Set<pid_t>
+    let inSession: Bool
+  }
+
+  private typealias ProbeResult = (active: [String], diagnosis: [String: String])
+
   private func evaluate() {
+    // 上一轮还没查完:不叠着查,查完马上补一轮。
+    guard !probing else {
+      probeAgain = true
+      return
+    }
     let p = prefs
     let logging = FocusAutomationDebugLog.isEnabled
-    var active: [String] = []
-    var diagnosis: [String: String] = [:]
-    if p.enabled {
-      var assertionPIDs: Set<pid_t>?
-      func playing(_ pids: Set<pid_t>) -> Bool {
-        if assertionPIDs == nil { assertionPIDs = Self.playbackAssertionPIDs() }
-        return !pids.isDisjoint(with: assertionPIDs ?? [])
-      }
-      for app in p.apps {
-        let pids = Set(
+    let targets = !p.enabled ? [] : p.apps.map { app in
+      ProbeTarget(
+        app: app,
+        pids: Set(
           NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID)
-            .map(\.processIdentifier))
-        guard !pids.isEmpty else {
-          if logging { diagnosis[app.bundleID] = "未运行" }
-          continue
+            .map(\.processIdentifier)),
+        inSession: activeBundleIDs.contains(app.bundleID))
+    }
+    // 没有进程可问就当场出结果:关掉功能、App 全退出都立刻生效。
+    guard targets.contains(where: { !$0.pids.isEmpty }) else {
+      apply(Self.probe(targets, logging: logging))
+      return
+    }
+    // 辅助功能读取要等目标 App 应答,它卡住时每个进程都等满 axTimeout,不能每秒占着主线程等。
+    probing = true
+    Self.probeQueue.async {
+      let result = Self.probe(targets, logging: logging)
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+          let controller = FocusAutomationController.shared
+          controller.probing = false
+          let again = controller.probeAgain
+          controller.probeAgain = false
+          guard controller.running else { return }
+          // 查的过程中改了设置:这份结果是按旧设置算的,不用,重查。
+          let stale = controller.prefs != p
+          if !stale { controller.apply(result) }
+          if stale || again { controller.evaluate() }
         }
-        let windowed = Self.hasWindow(pids: pids)
-        let inSession = activeBundleIDs.contains(app.bundleID)
-        var loaded: String?
-        func mediaLoaded() -> Bool {
-          // 不能用 lazy.compactMap(...).first:同一个 pid 会问两次 AX,第二次变 nil 就崩(见 firstNonNil)。
-          if loaded == nil { loaded = pids.firstNonNil(Self.loadedMediaName) ?? "" }
-          return !(loaded ?? "").isEmpty
-        }
-        let inUse = switch app.trigger {
-        case .window: windowed
-        // 窗口载入了视频或开始播放就算在用;暂停后只要窗口还在仍算,窗口关掉才结束。
-        // 不能只等播放断言:Movist Pro 开始播放 5~6 秒后才申请,载入文件是立刻的。
-        case .playing: playing(pids) || (windowed && (inSession || mediaLoaded()))
-        }
-        // 只在开了调试日志时把各项都查一遍,方便看清没判成在用的原因。
-        if logging {
-          let media = app.trigger == .playing && windowed && mediaLoaded() ? loaded ?? "" : "无"
-          diagnosis[app.bundleID] =
-            "pid=\(pids.sorted()) 窗口=\(windowed ? "有" : "无") 文件=\(media) 播放=\(playing(pids) ? "是" : "否")"
-        }
-        if inUse { active.append(app.bundleID) }
       }
     }
+  }
 
+  nonisolated private static func probe(_ targets: [ProbeTarget], logging: Bool) -> ProbeResult {
+    var active: [String] = []
+    var diagnosis: [String: String] = [:]
+    var assertionPIDs: Set<pid_t>?
+    func playing(_ pids: Set<pid_t>) -> Bool {
+      if assertionPIDs == nil { assertionPIDs = playbackAssertionPIDs() }
+      return !pids.isDisjoint(with: assertionPIDs ?? [])
+    }
+    for target in targets {
+      let app = target.app
+      let pids = target.pids
+      guard !pids.isEmpty else {
+        if logging { diagnosis[app.bundleID] = "未运行" }
+        continue
+      }
+      let windowed = hasWindow(pids: pids)
+      var loaded: String?
+      func mediaLoaded() -> Bool {
+        // 不能用 lazy.compactMap(...).first:同一个 pid 会问两次 AX,第二次变 nil 就崩(见 firstNonNil)。
+        if loaded == nil { loaded = pids.firstNonNil(loadedMediaName) ?? "" }
+        return !(loaded ?? "").isEmpty
+      }
+      let inUse = switch app.trigger {
+      case .window: windowed
+      // 窗口载入了视频或开始播放就算在用;暂停后只要窗口还在仍算,窗口关掉才结束。
+      // 不能只等播放断言:Movist Pro 开始播放 5~6 秒后才申请,载入文件是立刻的。
+      case .playing: playing(pids) || (windowed && (target.inSession || mediaLoaded()))
+      }
+      // 只在开了调试日志时把各项都查一遍,方便看清没判成在用的原因。
+      if logging {
+        let media = app.trigger == .playing && windowed && mediaLoaded() ? loaded ?? "" : "无"
+        diagnosis[app.bundleID] =
+          "pid=\(pids.sorted()) 窗口=\(windowed ? "有" : "无") 文件=\(media) 播放=\(playing(pids) ? "是" : "否")"
+      }
+      if inUse { active.append(app.bundleID) }
+    }
+    return (active, diagnosis)
+  }
+
+  private func apply(_ result: ProbeResult) {
+    let (active, diagnosis) = result
+    let logging = FocusAutomationDebugLog.isEnabled
     if logging, diagnosis != lastDiagnosis {
       for (bundleID, note) in diagnosis.sorted(by: { $0.key < $1.key }) where lastDiagnosis[bundleID] != note {
         FocusAutomationDebugLog.log("\(bundleID): \(note)")
@@ -247,28 +298,28 @@ final class FocusAutomationController {
   /// 500×500 的)和最小化的窗口一样都是 onscreen=false、alpha=1,分不出来。
   /// 所以屏幕上没有时,再用辅助功能问一次有没有 AXMinimized 的窗口。
   /// 别的桌面空间(比如全屏播放所在的空间)上的窗口不算;播放中由播放状态兜着。
-  private static func hasWindow(pids: Set<pid_t>) -> Bool {
+  nonisolated private static func hasWindow(pids: Set<pid_t>) -> Bool {
     hasOnScreenWindow(pids: pids, in: .onScreen()) || pids.contains(where: hasMinimizedWindow)
   }
 
   /// 屏幕上有没有够大的窗口。置顶浮动窗口也算:Movist Pro「播放时置顶」一开播就把
   /// 窗口提到 layer 3,只认 layer 0 会判成「窗口=无」,刚开的勿扰两秒后又被关掉
   /// (2026-10-29;之前没露馅是因为它的「通用」设置窗口一直开着撑住了 layer 0)。
-  static func hasOnScreenWindow(pids: Set<pid_t>, in snapshot: WindowSnapshot) -> Bool {
+  nonisolated static func hasOnScreenWindow(pids: Set<pid_t>, in snapshot: WindowSnapshot) -> Bool {
     snapshot.windows.contains {
       pids.contains($0.pid) && $0.isAppWindow
         && $0.bounds.width >= minWindowSide && $0.bounds.height >= minWindowSide
     }
   }
 
-  private static func hasMinimizedWindow(pid: pid_t) -> Bool {
+  nonisolated private static func hasMinimizedWindow(pid: pid_t) -> Bool {
     guard let windows = AXClient.windows(ofPid: pid, timeout: axTimeout) else { return false }
     return windows.contains { AXClient.bool(kAXMinimizedAttribute, of: $0) == true }
   }
 
   /// 窗口里载入的文件名;没有返回 nil。优先读 AXDocument(文件 URL),App 没提供时
   /// 退回看窗口标题:Movist Pro 空播放窗口标题是 App 名,载入后是文件名。
-  private static func loadedMediaName(pid: pid_t) -> String? {
+  nonisolated private static func loadedMediaName(pid: pid_t) -> String? {
     guard let appName = NSRunningApplication(processIdentifier: pid)?.localizedName,
           let windows = AXClient.windows(ofPid: pid, timeout: axTimeout)
     else { return nil }
@@ -285,7 +336,7 @@ final class FocusAutomationController {
   }
 
   /// 持有「防止显示器睡眠」断言的进程 —— 视频播放器播放时会持有,暂停后释放。
-  private static func playbackAssertionPIDs() -> Set<pid_t> {
+  nonisolated private static func playbackAssertionPIDs() -> Set<pid_t> {
     var ref: Unmanaged<CFDictionary>?
     guard IOPMCopyAssertionsByProcess(&ref) == kIOReturnSuccess,
           let byPID = ref?.takeRetainedValue() as? [NSNumber: [[String: Any]]]

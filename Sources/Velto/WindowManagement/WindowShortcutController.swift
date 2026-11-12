@@ -59,8 +59,9 @@ final class WindowShortcutController: @unchecked Sendable {
         lock.unlock()
 
         guard let shortcut else { return false }
-        guard event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else { return false }
         guard matches(event: event, shortcut: shortcut, normalizedFlags: raw) else { return false }
+        // 按住不放的重复按键也吞掉(只是不再执行),否则会漏给前台 App 一串按键。
+        guard event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else { return true }
 
         maximize(at: event.location)
         return true

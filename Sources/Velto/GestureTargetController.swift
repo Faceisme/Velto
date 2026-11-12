@@ -70,7 +70,19 @@ enum GestureTargetController {
         application.activate(options: [.activateAllWindows])
     }
 
-    static func prepareForExecution(_ target: GestureExecutionTarget) {
+    /// 在后台做 AX 调用,做完回来。AX 读写是同步 RPC,目标 App 卡住时每一次都等满超时,
+    /// 选中窗口要连发 5 个 —— 不能占着主线程等。Velto 自己的窗口例外:AppKit 只许在主线程
+    /// 动自己的窗口,进程内调用也不存在等别人。
+    @MainActor
+    private static func offMain<T: Sendable>(pid: pid_t?, _ work: @escaping @Sendable () -> T) async -> T {
+        guard pid != WindowInfo.ownPid else { return work() }
+        return await withCheckedContinuation { continuation in
+            AXCallQueue.shared.submitFocus { continuation.resume(returning: work()) }
+        }
+    }
+
+    @MainActor
+    static func prepareForExecution(_ target: GestureExecutionTarget) async {
         guard target.policy == .windowUnderPointer,
               let pid = target.pid else {
             return
@@ -82,7 +94,8 @@ enum GestureTargetController {
 
         switch target.handle {
         case .accessibility(let window):
-            AXClient.focus(window: window, pid: pid)
+            let box = SwitcherAxRefBox(element: window)
+            await offMain(pid: pid) { AXClient.focus(window: box.element, pid: pid) }
         case .windowServer(let wid):
             // AX 熔断期 / AX 压根拿不到窗口:`activate` 只把 app 提到前台,
             // **选不中**具体那个窗口 —— 观感就是「窗口上来了却没被选中、像卡住」
@@ -257,26 +270,29 @@ enum GestureTargetController {
         )
     }
 
+    @MainActor
     static func performDirectWindowCloseIfAvailable(
         for target: GestureExecutionTarget,
         shortcut: Shortcut
-    ) -> Bool {
-        let isCommandW = isCommandW(shortcut)
+    ) async -> Bool {
         guard target.prefersDirectWindowClose,
-              isCommandW,
-              let window = target.window else {
+              isCommandW(shortcut),
+              target.window != nil else {
             return false
         }
 
-        if let pid = target.pid {
-            AXClient.focus(window: window, pid: pid)
-        }
+        return await offMain(pid: target.pid) {
+            guard let window = target.window else { return false }
+            if let pid = target.pid {
+                AXClient.focus(window: window, pid: pid)
+            }
 
-        guard let closeButton = AXClient.element(kAXCloseButtonAttribute, of: window) else {
-            return false
-        }
+            guard let closeButton = AXClient.element(kAXCloseButtonAttribute, of: window) else {
+                return false
+            }
 
-        return AXClient.press(closeButton)
+            return AXClient.press(closeButton)
+        }
     }
 
     /// 光标下最上层窗口的 **CGWindowID + 几何**,不碰 AX。

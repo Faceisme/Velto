@@ -124,18 +124,6 @@ struct ScreenshotPage: View {
           isOn: bind(\.showMagnifier)
         )
       }
-
-      DebugSection(
-        isOn: Binding(
-          get: { prefs.debugLoggingEnabled },
-          set: { v in
-            updatePrefs { $0.screenshot.debugLoggingEnabled = v }
-            ScreenshotDebugLog.setEnabled(v)
-          }
-        ),
-        logURL: ScreenshotDebugLog.fileURL,
-        help: "把截图会话、窗口识别等细节写入日志文件,排查问题时开启;反馈问题时附上日志更精准。"
-      )
     }
     .onReceive(
       NotificationCenter.default.publisher(for: .configStoreDidChange)

@@ -4,7 +4,7 @@ import Foundation
 /// 与按键映射 / 切换器 / 手势 / 输入法各写各的,互不污染。
 ///
 /// 默认关闭。开启途径:
-///   1. 设置页「窗口管理 → 调试日志」开关 -> WindowManagementDebugLog.setEnabled
+///   1. 通用设置页「调试日志」总开关 -> ConfigStore.syncDebugLog
 ///   2. 环境变量 VELTO_WINDOW_DEBUG=1(开发期强制开)
 ///
 enum WindowManagementDebugLog {

@@ -313,14 +313,35 @@ final class KeyRemapController: @unchecked Sendable {
   }
 
   // 判断该修饰键在 current flags 里是否"按下"（相对于 previous）
-  private func isModifierPressed(keyCode: UInt16, current: CGEventFlags, previous: CGEventFlags) -> Bool {
+  func isModifierPressed(keyCode: UInt16, current: CGEventFlags, previous: CGEventFlags) -> Bool {
     let bit = modifierFlags(for: keyCode)
     if keyCode == 57 {
       // caps_lock：toggle 语义，当前 bit 存在即为 on（pressed）
       return current.contains(.maskAlphaShift)
     }
-    // 其他修饰键：bit 从无到有 = pressed
-    return current.contains(bit) && !previous.contains(bit)
+    guard current.contains(bit) else { return false }
+    // 左右两个键共用一个通用位:左 Shift 按着再按右 Shift,通用位早就在了,只看
+    // 「从无到有」会把这次按下当成抬起。真键盘的事件带左右各自的设备位,以它为准;
+    // 别的程序合成的事件可能不带,那时退回看通用位的变化。
+    if let device = Self.deviceBits(for: keyCode), current.rawValue & device.both != 0 {
+      return current.rawValue & device.own != 0
+    }
+    return !previous.contains(bit)
+  }
+
+  /// 修饰键自己的设备位(IOKit 的 NX_DEVICE…KEYMASK)和左右两键合起来的掩码。
+  private static func deviceBits(for keyCode: UInt16) -> (own: UInt64, both: UInt64)? {
+    switch keyCode {
+    case 59: (0x0001, 0x2001)   // left control
+    case 62: (0x2000, 0x2001)   // right control
+    case 56: (0x0002, 0x0006)   // left shift
+    case 60: (0x0004, 0x0006)   // right shift
+    case 55: (0x0008, 0x0018)   // left command
+    case 54: (0x0010, 0x0018)   // right command
+    case 58: (0x0020, 0x0060)   // left option
+    case 61: (0x0040, 0x0060)   // right option
+    default: nil
+    }
   }
 
   // MARK: - 私有：调试格式化

@@ -129,12 +129,6 @@ struct InputSourceSwitchPage: View {
         }
       }
     }
-
-    DebugSection(
-      isOn: bind(\.debugLoggingEnabled),
-      logURL: InputSourceSwitchDebugLog.fileURL,
-      help: "排查时打开,只写 input-source-switch.log。"
-    )
   }
 
   // MARK: - 应用规则(写死两组:中文组 / 英文组,上下排列)

@@ -39,12 +39,6 @@ struct KeyRemapPage: View {
         Button("导入…") { showFileImporter = true }
           .buttonStyle(.bordered)
       }
-
-      DebugSection(
-        isOn: Binding(get: { store.debugLoggingEnabled }, set: { store.setDebugLoggingEnabled($0) }),
-        logURL: KeyRemapDebugLog.fileURL,
-        help: "排查映射不生效时打开,详尽记录规则编译 / 按键事件 / 合成动作,只写 key-remap.log。"
-      )
     }
     .fileImporter(
       isPresented: $showFileImporter,

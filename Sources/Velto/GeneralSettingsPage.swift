@@ -74,10 +74,15 @@ struct GeneralSettingsPage: View {
       }
 
       SettingsSection("日志") {
-        SettingsRow(title: "日志文件夹", subtitle: "各模块的调试日志都写在这里,调试开关在各自页面。") {
+        SettingsRow(title: "调试日志", subtitle: "一个开关管所有模块;排查问题时打开,平时保持关闭。") {
           Button("在访达中显示", action: revealDebugLog)
             .buttonStyle(.bordered)
+          SettingsSwitch(isOn: Binding(
+            get: { store.preferences.debugLoggingEnabled },
+            set: { v in store.updatePreferences { $0.debugLoggingEnabled = v } }
+          ))
         }
+        .help("打开后手势、鼠标滚动、窗口管理、切换器、输入法切换、按键映射、截图、专注自动化、增强Finder 都会写日志;滚动和按键的日志量比较大。")
       }
     }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in

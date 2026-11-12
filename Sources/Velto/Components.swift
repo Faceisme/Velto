@@ -312,10 +312,9 @@ extension ShortcutField where Recorder == ShortcutRecorderField {
   }
 }
 
-// MARK: - DebugSection 页尾调试分组
+// MARK: - DebugSection 页尾日志分组(只剩增强 Finder 在用:它的日志不在公共日志目录。开关在通用页)
 
 struct DebugSection: View {
-  let isOn: Binding<Bool>
   let logURL: URL
   /// 悬停说明:日志记什么、什么时候开
   let help: String
@@ -324,14 +323,13 @@ struct DebugSection: View {
 
   var body: some View {
     SettingsSection("调试") {
-      SettingsRow(title: "调试日志") {
+      SettingsRow(title: "日志文件") {
         Button("在访达中显示", action: reveal)
           .buttonStyle(.bordered)
         if let clear {
           Button("清空", action: clear)
             .buttonStyle(.bordered)
         }
-        SettingsSwitch(isOn: isOn)
       }
       .help(help)
     }

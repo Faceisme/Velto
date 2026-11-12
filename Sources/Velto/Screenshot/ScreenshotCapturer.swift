@@ -12,7 +12,10 @@ struct DisplaySnapshot {
 }
 
 enum ScreenshotCapturer {
-  @MainActor private static var regionCaptureFilters: [CGDirectDisplayID: SCContentFilter] = [:]
+  /// 滤镜里的 SCDisplay 记着当时的分辨率和排列,换了分辨率 / 重排屏幕后不能再用,
+  /// 所以连同当时的显示器几何一起存,对不上就重建。
+  @MainActor private static var regionCaptureFilters:
+    [CGDirectDisplayID: (bounds: CGRect, pixelsWide: Int, filter: SCContentFilter)] = [:]
 
   /// 启动后预热,SCShareableContent 首次查询有延迟。
   static func prewarm() {
@@ -95,7 +98,12 @@ enum ScreenshotCapturer {
   /// 整屏排除 Velto 自身窗口的滤镜,按显示器缓存。
   @MainActor
   static func regionFilter(for snapshot: DisplaySnapshot) async throws -> SCContentFilter? {
-    if let cachedFilter = regionCaptureFilters[snapshot.displayID] { return cachedFilter }
+    let bounds = CGDisplayBounds(snapshot.displayID)
+    let pixelsWide = CGDisplayPixelsWide(snapshot.displayID)
+    if let cached = regionCaptureFilters[snapshot.displayID],
+       cached.bounds == bounds, cached.pixelsWide == pixelsWide {
+      return cached.filter
+    }
     let content = try await SCShareableContent.current
     guard let display = content.displays.first(where: { $0.displayID == snapshot.displayID }) else {
       return nil
@@ -108,7 +116,7 @@ enum ScreenshotCapturer {
       excludingApplications: excludedApplications,
       exceptingWindows: []
     )
-    regionCaptureFilters[snapshot.displayID] = filter
+    regionCaptureFilters[snapshot.displayID] = (bounds, pixelsWide, filter)
     return filter
   }
 

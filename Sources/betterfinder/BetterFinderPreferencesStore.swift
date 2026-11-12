@@ -214,7 +214,12 @@ public final class BetterFinderPreferencesStore: @unchecked Sendable {
             { fileURL.flatMap { try? Data(contentsOf: $0) } },
             { defaults.data(forKey: preferencesKey) },
             { legacyDefaults?.data(forKey: preferencesKey) },
-            { legacyGroupContainerPreferencesData() }
+            // 旧 group container 只是迁移来源:共享文件已经在了(哪怕读不懂)就别再回头翻它,
+            // 否则文件坏掉时会悄悄复活很久以前的设置,坏文件也不会被留底。
+            {
+                if let fileURL, FileManager.default.fileExists(atPath: fileURL.path) { return nil }
+                return legacyGroupContainerPreferencesData()
+            }
         ]
 
         for source in sources {

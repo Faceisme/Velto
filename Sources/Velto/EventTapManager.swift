@@ -188,10 +188,8 @@ final class EventTapManager: @unchecked Sendable {
         applyPreferenceSnapshots(store.preferences)
         dispatcher.gesturesEnabled = store.preferences.gesturesEnabled
         dispatcher.windowManagementEnabled = store.preferences.windowManagementEnabled
-        // start() 之前于主线程设初值,此时无并发(同上两个快照)。调试日志开关先于
-        // setActive 同步,否则 InputSourceSwitchController.start() 还没跑,首条
-        // "active=true" 日志会被吞掉,排查时误以为功能没启用。
-        InputSourceSwitchDebugLog.setEnabled(store.preferences.inputSourceSwitch.debugLoggingEnabled)
+        // start() 之前于主线程设初值,此时无并发(同上两个快照)。调试日志在 ConfigStore
+        // 加载时就统一开好了,首条 "active=true" 不会被吞。
         inputSourcePunctuationController.setActive(
             store.preferences.inputSourceSwitch.forceEnglishPunctuationEnabled
         )
@@ -257,8 +255,6 @@ final class EventTapManager: @unchecked Sendable {
             }
         }
 
-        // 调试开关先于首次 update 设好,启动期的查找表构建过程才会被记录。
-        KeyRemapDebugLog.setEnabled(KeyRemapStore.shared.debugLoggingEnabled)
         // 总开关关闭时喂空规则,等于整个按键映射特性暂停(查找表为空,所有事件透传)。
         KeyRemapDebugLog.log("EventTapManager init: masterEnabled=\(KeyRemapStore.shared.masterEnabled), " +
             "规则数=\(KeyRemapStore.shared.rules.count)")
@@ -368,11 +364,11 @@ final class EventTapManager: @unchecked Sendable {
     }
 
     func stop() {
-        performOnTapThread { [weak self] in
-            self?.gestureEngine.detach()
-        }
-        hidTap?.stop()
+        // 等 tap 线程真正退出:回调拿的是不持有引用的 self,线程还在跑就放手,
+        // 晚到的一次回调会踩到已释放的对象。线程没了之后就地复位引擎。
+        hidTap?.stop(waitForThread: true)
         hidTap = nil
+        gestureEngine.detach()
         stopScrollEventTap()
     }
 
@@ -525,17 +521,23 @@ final class EventTapManager: @unchecked Sendable {
 
     private func stopScrollEventTap() {
         mouseControlController.stopSmoothScroll()
-        scrollTap?.stop()
+        scrollTap?.stop(waitForThread: true)
         scrollTap = nil
     }
 
     // MARK: - Cross-thread helpers
 
     /// Schedule `work` to run on the tap thread's runloop. Used by main-thread
-    /// observers that need to mutate engine state safely. If the tap thread
-    /// isn't running yet (start hasn't been called), the work is dropped.
+    /// observers that need to mutate engine state safely.
+    ///
+    /// tap 没在跑(还没授权 / 已停)时没有 tap 线程,也就没有并发,就地执行。
+    /// 不能丢:没权限期间改的设置、切的前台 App,授权启动后引擎用的得是最新值。
     private func performOnTapThread(_ work: @escaping @Sendable () -> Void) {
-        hidTap?.perform(work)
+        guard let hidTap else {
+            work()
+            return
+        }
+        hidTap.perform(work)
     }
 
     @MainActor

@@ -107,12 +107,6 @@ struct FocusAutomationPage: View {
             .buttonStyle(.bordered)
         }
       }
-
-      DebugSection(
-        isOn: bind(\.debugLoggingEnabled),
-        logURL: FocusAutomationDebugLog.fileURL,
-        help: "把在用 App 的变化、快捷指令运行结果写入日志文件,排查没自动开关时开启。"
-      )
     }
     .onAppear {
       controller.refreshShortcutNames()

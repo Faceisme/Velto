@@ -66,12 +66,6 @@ struct MouseControlPage: View {
             }
 
             MouseAppRulesSections(preferences: prefs)
-
-            DebugSection(
-                isOn: prefs.debugLoggingEnabled,
-                logURL: MouseScrollDebugLogger.fileURL,
-                help: "记录每个滚轮事件的平滑计算过程,只在排查滚动手感时打开;每次打开会清空上一次的日志。"
-            )
         }
         .onAppear {
             // 每次进页面都重读:用户可能刚在系统设置里改过跟踪速度。

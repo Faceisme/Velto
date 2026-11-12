@@ -23,7 +23,7 @@ enum SwitcherDebugLog {
     static var fileURL: URL { file.fileURL }
     static var isEnabled: Bool { file.isEnabled }
 
-    /// 由 `SwitcherController` 在启动 / 偏好变更时调用。环境变量为真时强制保持开启。
+    /// 由 `ConfigStore.syncDebugLog` 跟着总开关调用。环境变量为真时强制保持开启。
     static func setEnabled(_ enabled: Bool) {
         file.setEnabled(enabled)
     }

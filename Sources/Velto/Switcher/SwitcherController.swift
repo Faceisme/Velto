@@ -162,7 +162,6 @@ final class SwitcherController {
         let prefs = ConfigStore.shared.preferences.switcher
         keyTap.setSwitcherEnabled(prefs.enabled)
         keyTap.setTriggerShortcut(prefs.triggerShortcut)
-        SwitcherDebugLog.setEnabled(prefs.debugLoggingEnabled)
         // 禁用时停后台 AX 扫描 / 缩略图预热;重新启用时全量补一次。
         windowList.setMaintainsIndex(prefs.enabled)
     }

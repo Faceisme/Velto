@@ -4,7 +4,7 @@ import Foundation
 /// 与切换器/手势各写各的,互不污染。
 ///
 /// 默认关闭。开启途径:
-///   1. 设置页「调试日志」开关 -> InputSourceSwitchDebugLog.setEnabled
+///   1. 通用设置页「调试日志」总开关 -> ConfigStore.syncDebugLog
 ///   2. 环境变量 VELTO_INPUT_SOURCE_DEBUG=1(开发期强制开)
 enum InputSourceSwitchDebugLog {
   private static let file = DebugLogFile(

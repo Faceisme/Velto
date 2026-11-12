@@ -12,8 +12,6 @@ final class ScreenshotController {
     guard session == nil, !isStarting else { return }
     guard ConfigStore.shared.preferences.screenshot.enabled else { return }
     let prefs = ConfigStore.shared.preferences.screenshot
-    // 按偏好开关调试日志(环境变量 VELTO_SCREENSHOT_DEBUG=1 仍可强制开)。
-    ScreenshotDebugLog.setEnabled(prefs.debugLoggingEnabled)
     ScreenshotDebugLog.log("=== beginSession === trigger=\(prefs.triggerShortcut?.displayName ?? "nil")")
     isStarting = true
     Task { @MainActor [weak self] in

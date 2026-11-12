@@ -36,12 +36,6 @@ struct WindowManagementPage: View {
       if let trigger = store.preferences.windowMaximizeButton {
         maximizeButtonExceptions(trigger)
       }
-
-      DebugSection(
-        isOn: pref(\.windowManagementDebugLoggingEnabled),
-        logURL: WindowManagementDebugLog.fileURL,
-        help: "把移动/缩放时的窗口识别决策写入日志文件,排查「移动了错误窗口」这类问题时开启;反馈问题时附上日志更精准。"
-      )
     }
   }
 

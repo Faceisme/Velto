@@ -595,21 +595,20 @@ final class GestureEngine: @unchecked Sendable {
         target: GestureExecutionTarget,
         frontmostApplicationAtGestureStart: NSRunningApplication?
     ) {
-        GestureTargetController.prepareForExecution(target)
-
         // 等目标 App 完成激活后再发送快捷键 / 关窗。两段 sleep 都跑在 main actor 上,
         // 因为 `restoreFrontmostApplication` 走 `NSRunningApplication.activate`
-        // (`@MainActor`)。
+        // (`@MainActor`)。选中窗口、直接关窗里的 AX 调用在后台做,主线程只是 await。
         let delay = target.deliveryDelay
         let restoresOriginalFrontmostApplication = target.restoresOriginalFrontmostApplication
         Task { @MainActor in
+            await GestureTargetController.prepareForExecution(target)
             try? await Task.sleep(for: .seconds(delay))
 
             if restoresOriginalFrontmostApplication {
                 GestureTargetController.restoreFrontmostApplication(frontmostApplicationAtGestureStart)
             }
 
-            if GestureTargetController.performDirectWindowCloseIfAvailable(for: target, shortcut: shortcut) {
+            if await GestureTargetController.performDirectWindowCloseIfAvailable(for: target, shortcut: shortcut) {
                 return
             }
 
@@ -632,11 +631,12 @@ final class GestureEngine: @unchecked Sendable {
             // 「按了没反应」到底是哪几次,以前只能靠用户口头说 —— 日志里 135 次
             // 手势分不出成败,排查就只能靠猜。发完隔 250ms 再数一次目标 app 的
             // 在屏窗口:关窗类快捷键生效就一定会掉一个,不掉就是这次真没生效。
-            let watchPid = target.pid
+            // 只为写日志,没开调试日志就不去拉窗口列表。
+            let watchPid = WindowManagementDebugLog.isEnabled ? target.pid : nil
             let winsBefore = watchPid.map(Self.onScreenWindowCount(pid:)) ?? -1
             // 有的网页不响应 ⌘↑/⌘↓,浏览器里先补一组滚轮(必须在按键之前,见 BrowserEdgeScroll)。
             if let edge = BrowserEdgeScroll.edge(for: shortcut),
-               BrowserEdgeScroll.isBrowser(watchPid.flatMap(NSRunningApplication.init(processIdentifier:)) ?? front) {
+               BrowserEdgeScroll.isBrowser(target.pid.flatMap(NSRunningApplication.init(processIdentifier:)) ?? front) {
                 WindowManagementDebugLog.log("  🖱 补滚轮 \(edge)")
                 await BrowserEdgeScroll.send(edge)
             }
@@ -676,9 +676,13 @@ final class GestureEngine: @unchecked Sendable {
         let up: CGEvent
     }
 
+    /// 串行:连着两次右键单击各发一对 down/up,并发队列上会交叉成 down-down-up-up。
+    private static let rightClickReplayQueue = DispatchQueue(
+        label: "com.face.velto.rightclick-replay", qos: .userInteractive)
+
     private func replayRightClickAsync(down recordedDown: CGEvent?, up recordedUp: CGEvent?, fallbackPoint point: CGPoint) {
         let recorded = recordedDown.flatMap { down in recordedUp.map { RecordedClick(down: down, up: $0) } }
-        DispatchQueue.global(qos: .userInteractive).async { [marker = Self.rightClickReplayMarker] in
+        Self.rightClickReplayQueue.async { [marker = Self.rightClickReplayMarker] in
             if let recorded {
                 recorded.down.setIntegerValueField(.eventSourceUserData, value: marker)
                 recorded.up.setIntegerValueField(.eventSourceUserData, value: marker)

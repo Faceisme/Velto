@@ -29,7 +29,6 @@ struct FocusAutomationApp: Codable, Equatable, Identifiable {
 /// 字段添加规则同其它模块:只能加,不能改类型/删字段,`init(from:)` 逐个兜底。
 struct FocusAutomationPreferences: Codable, Equatable {
   var enabled: Bool = false
-  var debugLoggingEnabled: Bool = false
   var apps: [FocusAutomationApp] = [FocusAutomationApp(bundleID: "com.movist.MovistPro")]
   var onShortcutName: String = "勿扰开"
   var offShortcutName: String = "勿扰关"
@@ -46,7 +45,6 @@ struct FocusAutomationPreferences: Codable, Equatable {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     let d = Self.defaults
     enabled = try c.decodeField(Bool.self, forKey: .enabled, in: decoder) ?? d.enabled
-    debugLoggingEnabled = try c.decodeField(Bool.self, forKey: .debugLoggingEnabled, in: decoder) ?? d.debugLoggingEnabled
     apps = try c.decodeField([FocusAutomationApp].self, forKey: .apps, in: decoder) ?? d.apps
     onShortcutName = try c.decodeField(String.self, forKey: .onShortcutName, in: decoder) ?? d.onShortcutName
     offShortcutName = try c.decodeField(String.self, forKey: .offShortcutName, in: decoder) ?? d.offShortcutName

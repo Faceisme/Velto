@@ -58,12 +58,6 @@ struct SwitcherSettingsPage: View {
           menuPicker(\.appearanceStyle)
         }
       }
-
-      DebugSection(
-        isOn: bind(\.debugLoggingEnabled),
-        logURL: SwitcherDebugLog.fileURL,
-        help: "排查切换器问题时打开,只写 switcher-debug.log,不影响其它模块。平时保持关闭。"
-      )
     }
   }
 

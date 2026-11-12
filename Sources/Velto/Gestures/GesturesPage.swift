@@ -391,12 +391,6 @@ struct GesturesPage: View {
                     .fixedSize()
                 }
             }
-
-            DebugSection(
-                isOn: pref(\.debugLoggingEnabled),
-                logURL: DebugLog.fileURL,
-                help: "记录手势轨迹和匹配诊断,排查时打开。"
-            )
         }
     }
 

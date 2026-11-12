@@ -219,23 +219,44 @@ final class ConfigStore {
     /// 全局手势和按 App 的手势一起写。
     @discardableResult
     private func saveGestures() -> Bool {
-        guard let data = try? encoder.encode(gestures),
-              let profilesData = try? encoder.encode(appProfiles) else { return false }
-        UserDefaults.standard.set(data, forKey: gesturesKey)
-        UserDefaults.standard.set(profilesData, forKey: appProfilesKey)
-        return true
-    }
-
-    private func savePreferences() {
-        if let data = try? encoder.encode(preferences) {
-            UserDefaults.standard.set(data, forKey: preferencesKey)
+        do {
+            let data = try encoder.encode(gestures)
+            let profilesData = try encoder.encode(appProfiles)
+            UserDefaults.standard.set(data, forKey: gesturesKey)
+            UserDefaults.standard.set(profilesData, forKey: appProfilesKey)
+            return true
+        } catch {
+            // 没存上的话重启后改动就没了,至少在系统日志里留个原因。
+            NSLog("Velto: 手势保存失败: %@", String(describing: error))
+            return false
         }
     }
 
-    /// 把"调试模式"开关同步给 `DebugLog` —— 覆盖启动加载 / UI 改动 / 配置导入。
+    private func savePreferences() {
+        do {
+            UserDefaults.standard.set(try encoder.encode(preferences), forKey: preferencesKey)
+        } catch {
+            NSLog("Velto: 设置保存失败: %@", String(describing: error))
+        }
+    }
+
+    /// 调试日志只有一个总开关(通用设置页),所有模块的日志都从这里开关 ——
+    /// 覆盖启动加载 / UI 改动 / 配置导入。别在各模块里再各自 setEnabled。
     private func syncDebugLog() {
-        DebugLog.setEnabled(preferences.debugLoggingEnabled)
-        WindowManagementDebugLog.setEnabled(preferences.windowManagementDebugLoggingEnabled)
+        let on = preferences.debugLoggingEnabled
+        DebugLog.setEnabled(on)
+        WindowManagementDebugLog.setEnabled(on)
+        ScreenshotDebugLog.setEnabled(on)
+        SwitcherDebugLog.setEnabled(on)
+        InputSourceSwitchDebugLog.setEnabled(on)
+        KeyRemapDebugLog.setEnabled(on)
+        FocusAutomationDebugLog.setEnabled(on)
+        MouseScrollDebugLogger.shared.setEnabled(on)
+        // 增强 Finder 的扩展是独立进程,只读得到它自己那份偏好,开关得写进去。
+        let finder = BetterFinderPreferencesStore.shared
+        if finder.preferences.debugLoggingEnabled != on {
+            finder.update { $0.debugLoggingEnabled = on }
+        }
     }
 
     private func notifyChanged(reason: ConfigStoreChangeReason, preferencesChange: PreferencesChange? = nil) {

@@ -25,12 +25,16 @@ enum NetInterface {
   }
 
   /// 弹窗里显示用:"Wi-Fi · en0 · 192.168.3.25"。
-  static func describe(_ bsd: String) -> String {
-    let interfaces = (SCNetworkInterfaceCopyAll() as NSArray).map { $0 as! SCNetworkInterface }
-    let name = interfaces.first { SCNetworkInterfaceGetBSDName($0) as String? == bsd }
-      .flatMap { SCNetworkInterfaceGetLocalizedDisplayName($0) as String? }
+  static func describe(_ bsd: String, displayName: String?) -> String {
     let address = ipv4Interfaces().first { $0.name == bsd }?.address
-    return [name, bsd, address].compactMap { $0 }.joined(separator: " · ")
+    return [displayName, bsd, address].compactMap { $0 }.joined(separator: " · ")
+  }
+
+  /// 网卡在系统设置里的名字("Wi-Fi")。要枚举全部网卡,比较贵,换网卡时才查。
+  static func displayName(_ bsd: String) -> String? {
+    let interfaces = (SCNetworkInterfaceCopyAll() as NSArray).map { $0 as! SCNetworkInterface }
+    return interfaces.first { SCNetworkInterfaceGetBSDName($0) as String? == bsd }
+      .flatMap { SCNetworkInterfaceGetLocalizedDisplayName($0) as String? }
   }
 
   /// 网卡累计收发字节(64 位计数)。改编自 Stats `getBytesInfo()`。

@@ -136,7 +136,6 @@ struct InputSourceBrowserRule: Codable, Identifiable, Equatable {
 struct InputSourceSwitchPreferences: Codable, Equatable {
   /// 总开关。默认 false —— 自动改用户输入法属于"侵入式",必须用户显式开。
   var enabled: Bool = false
-  var debugLoggingEnabled: Bool = false
   /// 全局默认输入法持久化 ID;nil = 不设兜底(无规则命中时保持当前)。
   var systemDefaultInputSourceID: String? = nil
   /// 浏览器地址栏默认输入法;nil = 地址栏不特殊处理。
@@ -167,7 +166,6 @@ struct InputSourceSwitchPreferences: Codable, Equatable {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     let d = Self.defaults
     enabled = try c.decodeField(Bool.self, forKey: .enabled, in: decoder) ?? d.enabled
-    debugLoggingEnabled = try c.decodeField(Bool.self, forKey: .debugLoggingEnabled, in: decoder) ?? d.debugLoggingEnabled
     systemDefaultInputSourceID = try c.decodeField(String.self, forKey: .systemDefaultInputSourceID, in: decoder) ?? d.systemDefaultInputSourceID
     browserAddressDefaultInputSourceID = try c.decodeField(String.self, forKey: .browserAddressDefaultInputSourceID, in: decoder) ?? d.browserAddressDefaultInputSourceID
     restoreStrategy = try c.decodeField(InputSourceRestoreStrategy.self, forKey: .restoreStrategy, in: decoder) ?? d.restoreStrategy

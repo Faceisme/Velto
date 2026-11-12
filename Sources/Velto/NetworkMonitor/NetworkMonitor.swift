@@ -58,6 +58,7 @@ final class NetworkMonitor {
   }
 
   @ObservationIgnored private var interface: String?
+  @ObservationIgnored private var interfaceName: String?
   @ObservationIgnored private var interfaceLast: (up: UInt64, down: UInt64, at: TimeInterval)?
   @ObservationIgnored private var ticks = 0
   @ObservationIgnored private var sampling = false
@@ -73,8 +74,10 @@ final class NetworkMonitor {
       if primary != interface {
         interface = primary
         interfaceLast = nil
+        interfaceName = primary.flatMap(NetInterface.displayName)
       }
-      interfaceLabel = primary.map(NetInterface.describe) ?? "未连接"
+      // 地址会变(重新拿 DHCP),每次都重读;网卡名不会变,只在换网卡时查。
+      interfaceLabel = primary.map { NetInterface.describe($0, displayName: interfaceName) } ?? "未连接"
     }
     ticks += 1
     let now = ProcessInfo.processInfo.systemUptime

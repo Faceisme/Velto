@@ -539,12 +539,25 @@ final class SwitcherWindowList {
         }
     }
 
-    private func window(matching element: AXUIElement) -> SwitcherWindow? {
-        // 窗口级通知带的就是订阅时那个窗口元素,先本地比;对不上才问 wid(一次 RPC)。
+    /// 找到通知元素对应的被跟踪窗口,在主线程回调(找不到给 nil)。窗口级通知带的就是订阅时
+    /// 那个窗口元素,先本地比,比得上当场回调;对不上才问 wid —— 那是一次 RPC,目标 App 忙时
+    /// 会一直等,所以放后台问,问完再回主线程。
+    private func withWindow(
+        matching element: AXUIElement,
+        _ body: @escaping @MainActor (SwitcherWindow?) -> Void
+    ) {
         if let window = Self.trackedWindow(matching: element, in: windows.values) {
-            return window
+            body(window)
+            return
         }
-        return AXClient.windowID(of: element).flatMap { windows[$0] }
+        let elementBox = SwitcherAxRefBox(element: element)
+        AXCallQueue.shared.submit { [weak self] in
+            let wid = AXClient.windowID(of: elementBox.element)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                body(wid.flatMap { self.windows[$0] })
+            }
+        }
     }
 
     /// 按 AX 元素本身找被跟踪的窗口。CFEqual 只比元素里的 pid + 元素 id,在本进程内
@@ -625,14 +638,22 @@ final class SwitcherWindowList {
         return order
     }
 
-    @discardableResult
-    private func updateMinimizedState(for element: AXUIElement, isMinimized: Bool) -> Bool {
-        guard let window = window(matching: element) else { return false }
-        window.missCount = 0
-        if window.isMinimized != isMinimized {
-            window.isMinimized = isMinimized
+    /// 认不出是哪个窗口时退化到整 app 重扫。
+    private func updateMinimizedState(for element: AXUIElement, isMinimized: Bool) {
+        let elementPid = pidOfElement(element)
+        withWindow(matching: element) { [weak self] window in
+            guard let self else { return }
+            guard let window else {
+                if let pid = elementPid ?? self.frontmostPid {
+                    self.syncWindowsForApp(pid: pid, missingWindowPolicy: .explicitWindowStateChange)
+                }
+                return
+            }
+            window.missCount = 0
+            if window.isMinimized != isMinimized {
+                window.isMinimized = isMinimized
+            }
         }
-        return true
     }
 
     /// 删除窗口后,把 lastFocusOrder 压回 [0..<count] 紧凑序列。
@@ -668,23 +689,19 @@ final class SwitcherWindowList {
         switch type {
         // ---- 窗口级别通知 ----
         case kAXWindowMiniaturizedNotification:
-            if !updateMinimizedState(for: element, isMinimized: true),
-               let pid = pidOfElement(element) ?? frontmostPid
-            {
-                syncWindowsForApp(pid: pid, missingWindowPolicy: .explicitWindowStateChange)
-            }
+            updateMinimizedState(for: element, isMinimized: true)
         case kAXWindowDeminiaturizedNotification:
-            if !updateMinimizedState(for: element, isMinimized: false),
-               let pid = pidOfElement(element) ?? frontmostPid
-            {
-                syncWindowsForApp(pid: pid, missingWindowPolicy: .explicitWindowStateChange)
-            }
+            updateMinimizedState(for: element, isMinimized: false)
         case kAXUIElementDestroyedNotification:
             // 销毁的 element 可能拿不到 wid(它已经从 CGS 里消失),退化到全量 sync
-            if let window = window(matching: element) {
-                handleWindowElementDestroyed(window)
-            } else if let pid = pidOfElement(element) ?? frontmostPid {
-                syncWindowsForApp(pid: pid, missingWindowPolicy: .explicitWindowStateChange)
+            let elementPid = pidOfElement(element)
+            withWindow(matching: element) { [weak self] window in
+                guard let self else { return }
+                if let window {
+                    self.handleWindowElementDestroyed(window)
+                } else if let pid = elementPid ?? self.frontmostPid {
+                    self.syncWindowsForApp(pid: pid, missingWindowPolicy: .explicitWindowStateChange)
+                }
             }
         case kAXTitleChangedNotification:
             // 标题更新 —— Chrome / Slack / Xcode 改一个 tab 的标题就触发,频率
