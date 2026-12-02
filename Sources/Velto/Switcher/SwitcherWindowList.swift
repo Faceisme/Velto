@@ -25,6 +25,9 @@ struct SwitcherWindowProbe: @unchecked Sendable {
     let hasOnlyWindowChromeChildren: Bool
     /// 走 CGWindowList 兜底管线构造(见 SwitcherWindowList.cgFallbackProbe)。
     var isCgOnly: Bool = false
+    /// AX 列出了它,属性却一个都没读回来(目标 app 主线程忙,读超时)。判不了是不是
+    /// 窗口:不收录,也不算"判成非窗口",去留交给 WindowServer(见 applyProbes)。
+    var isUnreadable: Bool = false
 
     func hasUserVisibleTitle(appLocalizedName: String?) -> Bool {
         if Self.normalizedTitle(cgTitle) != nil { return true }
@@ -326,7 +329,8 @@ final class SwitcherWindowList {
                     position: position,
                     isMinimized: (attrs[kAXMinimizedAttribute as String] as? Bool) ?? false,
                     isFullscreen: (attrs[kAXFullScreenAttribute] as? Bool) ?? false,
-                    hasOnlyWindowChromeChildren: hasOnlyWindowChromeChildren
+                    hasOnlyWindowChromeChildren: hasOnlyWindowChromeChildren,
+                    isUnreadable: attrs.isEmpty
                 )
             }
             // AX 兜底:富途牛牛这类 app 对 Accessibility 零窗口暴露(kAXWindows
@@ -398,8 +402,15 @@ final class SwitcherWindowList {
         // 字段更新(title/size/...)不影响 MRU 序,不触发 compact。
         var setChanged = false
         var seenWids = Set<CGWindowID>()
+        // AX 读到了、但判成非窗口(尺寸 / subrole / 合成窗 / 无标题占位)的 wid:照走
+        // miss 策略。其余没看见的删之前先问 WindowServer(见下方删除循环)。
+        var rejectedWids = Set<CGWindowID>()
         let traceApp = SwitcherDebugLog.shouldTrace(bundleIdentifier: app.bundleIdentifier, appName: app.localizedName)
         let actualProbes = probes.filter { probe in
+            if probe.isUnreadable {
+                if traceApp { SwitcherDebugLog.log("  applyProbes SKIP wid=\(probe.wid) reason=属性读不回(AX 超时)") }
+                return false
+            }
             let keep = SwitcherWindowDiscriminator.isActualWindow(
                 bundleIdentifier: app.bundleIdentifier,
                 wid: probe.wid,
@@ -408,8 +419,11 @@ final class SwitcherWindowList {
                 role: probe.role,
                 size: probe.size
             )
-            if traceApp && !keep {
-                SwitcherDebugLog.log("  applyProbes DROP wid=\(probe.wid) reason=isActualWindow=false subrole=\(probe.subrole ?? "-") size=\(probe.size.map { "\(Int($0.width))x\(Int($0.height))" } ?? "-")")
+            if !keep {
+                rejectedWids.insert(probe.wid)
+                if traceApp {
+                    SwitcherDebugLog.log("  applyProbes DROP wid=\(probe.wid) reason=isActualWindow=false subrole=\(probe.subrole ?? "-") size=\(probe.size.map { "\(Int($0.width))x\(Int($0.height))" } ?? "-")")
+                }
             }
             return keep
         }
@@ -422,10 +436,12 @@ final class SwitcherWindowList {
                 bundleIdentifier: app.bundleIdentifier,
                 appLocalizedName: app.localizedName
             ) {
+                rejectedWids.insert(probe.wid)
                 if traceApp { SwitcherDebugLog.log("    DROP wid=\(probe.wid) reason=shouldHideSyntheticSwitcherWindow") }
                 continue
             }
             if appHasTitledWindow && probe.isUntitledPlaceholderCandidate {
+                rejectedWids.insert(probe.wid)
                 if traceApp { SwitcherDebugLog.log("    DROP wid=\(probe.wid) reason=untitledPlaceholderCandidate") }
                 continue
             }
@@ -493,7 +509,23 @@ final class SwitcherWindowList {
             SwitcherDebugLog.log("  applyProbes pid=\(pid) 空扫描但仍跟踪 \(missed.count) 个窗口 — miss 阈值降级为例行扫描")
             effectivePolicy = .routineScan
         }
+        // AX 没列出 ≠ 窗口没了:kAXWindows 只给当前桌面的窗口(macOS 27 实测),目标
+        // app 主线程忙时属性读超时,暴力枚举预算内也可能没扫到。这些先问 WindowServer,
+        // 还摆着就算本轮看见(2026-12-02:Claude 渲染长会话时读超时,在屏主窗被删,
+        // ⌘Tab 里整个 app 消失)。判成非窗口的不问,照走 miss 策略。
+        let unlisted = missed.map(\.cgWindowId).filter { !rejectedWids.contains($0) }
+        let stillShown: Set<CGWindowID> = unlisted.isEmpty ? [] : Self.windowsStillShown(unlisted)
+        let shownSpaces = stillShown.isEmpty ? [:] : SwitcherSpaces.spaces(forWindowIds: Array(stillShown))
+        if !stillShown.isEmpty {
+            SwitcherDebugLog.log("  applyProbes pid=\(pid) AX 没列出但 WindowServer 还摆着 → 保留 \(stillShown.sorted())")
+        }
         for w in missed {
+            if stillShown.contains(w.cgWindowId) {
+                w.missCount = 0
+                // 挪去别的桌面的窗口靠这里更新归属,「只显示当前桌面」过滤才不会错
+                if let spaces = shownSpaces[w.cgWindowId], spaces != w.spaceIds { w.spaceIds = spaces }
+                continue
+            }
             var missState = SwitcherWindowMissState(count: w.missCount)
             if missState.recordMiss(using: effectivePolicy) {
                 removeWindow(w, compact: false)
@@ -861,6 +893,29 @@ final class SwitcherWindowList {
             WindowSnapshot.windows(wids).map { ($0.id, $0.isOnscreen) },
             uniquingKeysWith: { first, _ in first }
         )
+    }
+
+    /// AX 没列出、WindowServer 却还摆着的窗口。别的桌面上的窗口 CG 不算在屏,要看
+    /// CGS 可见桶。与召唤对账同级的几次 IPC,主线程实测 < 0.1ms。
+    static func windowsStillShown(_ wids: [CGWindowID]) -> Set<CGWindowID> {
+        let visible = SwitcherSpaces.visibleSpaceIds()
+        let otherSpaces = SwitcherSpaces.allSpaceIds().filter { !visible.contains($0) }
+        return stillShown(
+            wids,
+            windowServer: WindowSnapshot.windows(wids),
+            shownOnOtherSpaces: Set(SwitcherSpaces.windowsInSpaces(otherSpaces, includeInvisible: false))
+        )
+    }
+
+    /// windowsStillShown 的判定:当前桌面在屏且不透明,或在别的桌面的可见桶里。
+    /// orderOut 藏起来的(微信关窗)、alpha=0 的浮层、已关闭的都不算。
+    nonisolated static func stillShown(
+        _ wids: [CGWindowID],
+        windowServer: [WindowInfo],
+        shownOnOtherSpaces: Set<CGWindowID>
+    ) -> Set<CGWindowID> {
+        let onscreen = windowServer.filter { $0.isOnscreen && $0.alpha > 0 }.map(\.id)
+        return Set(wids).intersection(shownOnOtherSpaces.union(onscreen))
     }
 
     /// WindowServer 认识的 wid 集合 —— windowServerOnscreenStates 的键集。
