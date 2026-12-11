@@ -4,9 +4,25 @@ Velto 是一个面向 Apple Silicon Mac 的桌面操作增强工具。它把鼠�
 
 项目使用 Swift Package Manager 构建，最低支持 macOS 26。App 以辅助应用运行，不显示 Dock 图标，通过菜单栏图标进入截图、偏好设置和重启监听。
 
+## 快速开始
+
+需要 Apple Silicon、macOS 26、完整版 Xcode，以及一张 Apple Development 签名证书。
+
+```bash
+CODE_SIGN_IDENTITY="Apple Development: 你的账号 (TEAMID)" ./scripts/build-app.sh --run
+```
+
+脚本默认用作者的证书，换机器需像上面这样指定（`security find-identity -v -p codesigning` 可列出本机证书）。启动后按提示授予[权限](#权限)，再从菜单栏图标进入偏好设置。
+
+## 目录
+
+- [功能一览](#功能一览)
+- 模块：[鼠标手势](#鼠标手势) · [鼠标控制](#鼠标控制) · [窗口管理](#窗口管理) · [窗口切换](#窗口切换) · [输入法切换](#输入法切换) · [按键映射](#按键映射) · [增强Finder](#增强finder) · [截图](#截图) · [网络监控](#网络监控) · [专注自动化](#专注自动化) · [Mac小助手](#mac小助手) · [通用设置](#通用设置)
+- [权限](#权限) · [构建和安装](#构建和安装) · [日志](#日志) · [项目结构](#项目结构) · [注意事项](#注意事项) · [紧急停止](#紧急停止)
+
 ## 功能一览
 
-设置窗口左侧是 11 个功能模块加通用设置。每个模块页顶部有自己的总开关，模块相关的设置和调试日志开关都放在本模块页里。
+设置窗口左侧是 11 个功能模块加通用设置。每个模块页顶部有自己的总开关，模块相关的设置都放在本模块页里；调试日志只有一个总开关，在通用设置。
 
 | 模块 | 一句话 |
 | --- | --- |
@@ -31,6 +47,8 @@ Event Tap 常驻监听右键事件：普通右键单击透传给系统菜单，�
 
 页面分「手势 | 设置」两个分段。
 
+在浏览器里，绑定 `⌘↑` / `⌘↓`（置顶 / 置底）的手势会额外补发滚轮事件，应对不响应这两个按键的网页。
+
 手势分段：
 
 - 左侧是手势列表，行尾显示绑定的快捷键，末行「新建手势」。
@@ -47,7 +65,6 @@ Event Tap 常驻监听右键事件：普通右键单击透传给系统菜单，�
 
 - 行为：绘制时显示轨迹、乱划取消手势（中途来回乱划可直接取消）。
 - 识别：手势超时时长（0.5–10 秒）、手势作用目标（鼠标指针下方窗口 / 当前活动窗口）。
-- 调试：调试日志，记录轨迹和匹配诊断。
 
 默认手势：
 
@@ -114,7 +131,7 @@ iPhone 镜像场景下对滚轮方向做了单独处理，避免和 iOS 自带�
 - 排序：最近聚焦、最近创建、字母顺序。
 - 外观：缩略图、仅图标、仅标题。
 
-实现上用 SkyLight 私有框架 + AX 枚举窗口；对 AX 零窗口暴露的 App（例如富途牛牛）退回 CGWindowList。对微信、Telegram 等 AX 行为特殊的应用做了窗口误删防护和熔断。没有屏幕录制权限时切换器仍可用，只是没有实时缩略图。
+实现上用 SkyLight 私有框架 + AX 枚举窗口；删除窗口前会先向 WindowServer 确认，避免 App 忙碌或窗口在别的桌面时从列表里消失；对 AX 零窗口暴露的 App（例如富途牛牛）退回 CGWindowList。对微信、Telegram 等 AX 行为特殊的应用做了窗口误删防护和熔断。没有屏幕录制权限时切换器仍可用，只是没有实时缩略图。
 
 ## 输入法切换
 
@@ -129,7 +146,6 @@ iPhone 镜像场景下对滚轮方向做了单独处理，避免和 iOS 自带�
 - 兼容性：部分中日韩越输入法会出现「菜单栏图标变了，实际仍是英文」的半切换问题，可开启 CJKV 修复，修复方式二选一：
   - 模拟「上一个输入法」快捷键：默认推荐，不抢焦点；需要系统里启用该快捷键，缺失时页面会提示。
   - 临时输入窗口：短暂创建透明输入窗口让系统确认输入法状态，可能短暂激活 Velto。
-- 调试日志。
 
 决策优先级：
 
@@ -171,7 +187,6 @@ URL 通过 AX 树读取 `AXURL`，地址栏焦点通过焦点元素判断；浏�
 - 简单映射：手动添加「从 → 到」，也可以把某个键映射为禁用。
 - 导入的规则：导入 Karabiner 的 complex modifications JSON（例如 [ke-complex-modifications.pqrs.org](https://ke-complex-modifications.pqrs.org/) 上的社区规则），支持强制修饰键和 hyper 键，不支持的规则会跳过。
 - Caps Lock 是切换键，Event Tap 拦不住它的物理开关，所以源键是 Caps Lock 的映射走 `hidutil` 在 HID 层改键；Velto 退出时会同步复原。
-- 调试日志。
 
 ## 增强Finder
 
@@ -250,14 +265,14 @@ macOS 没有开关勿扰的公开接口，这个模块有两种切换方式：
 
 ## Mac小助手
 
-擦屏助手：打开后每块屏幕盖一层黑窗，键盘输入和媒体键全部吞掉，方便擦屏或擦键盘。只有解锁快捷键能退出，默认快捷键可以在模块页修改。
+擦屏助手：打开后每块屏幕盖一层黑窗，键盘输入和媒体键全部吞掉，方便擦屏或擦键盘。只有解锁快捷键能退出，默认 `⌃⌥⌘L`，可以在模块页修改。
 
 ## 通用设置
 
 - 行为：开机自动启动、显示菜单栏图标。
 - 权限：辅助功能、屏幕录制的授权状态，可一键跳到系统设置。
 - 配置：导入 / 导出 JSON 备份。包含手势、鼠标控制、窗口管理、窗口切换、输入法切换、按键映射、截图、网络监控、专注自动化、增强Finder 和通用偏好；旧版备份缺少的字段导入时不会覆盖当前设置。
-- 日志：日志文件夹，可在访达中显示。
+- 日志：调试日志总开关（所有模块共用），可在访达中显示日志文件夹。
 
 备份不包含：macOS 各项隐私授权、Finder Sync 扩展的系统启用状态、登录项里的开机启动状态、鼠标指针速度、输入法切换的会话缓存。
 
@@ -290,7 +305,7 @@ macOS 没有开关勿扰的公开接口，这个模块有两种切换方式：
 脚本会：
 
 - 构建 `Velto` 主程序和 `BetterFinderExtension` Finder Sync 扩展，生成 `build/Velto.app`。
-- 构建缓存放在 `.build/`，并给构建目录打上 Dropbox（含 File Provider 版）认的忽略标记。
+- 构建缓存放在 `~/dev/build/Velto`，并给仓库内的 `.build` / `build` 打上 Dropbox（含 File Provider 版）认的忽略标记。
 - 清掉 Dropbox 留下的扩展属性后，用 Apple Development 证书签名（可用 `CODE_SIGN_IDENTITY` 覆盖；退回 ad-hoc 会直接报错）。签名身份固定，重新构建不会吊销已有授权。
 - 结束旧 Velto 进程，覆盖安装到 `/Applications/Velto.app`，注册并启用 Finder Sync 扩展。
 - 带 `--run` 时构建完直接启动。
@@ -303,6 +318,8 @@ macOS 没有开关勿扰的公开接口，这个模块有两种切换方式：
 | `SKIP_FINDER_EXTENSION_REGISTER=1` | 不注册 Finder Sync 扩展 |
 | `FORCE_TCC_RESET=1` | 遇到授权问题时重置辅助功能 / 屏幕录制 / 自动化授权记录 |
 | `CODE_SIGN_IDENTITY=...` | 换签名证书 |
+| `CONFIGURATION=debug` | 用 debug 构建（默认 release） |
+| `BUILD_ROOT=...` | 换构建缓存目录 |
 
 为什么安装到 `/Applications/`：macOS 26 对 Dropbox / CloudStorage 路径下的 App 授权不稳定，ScreenCaptureKit 可能报 `-3801`；放在 `/Applications/` 路径稳定，TCC 更可靠。
 
@@ -318,19 +335,19 @@ swift test --no-parallel --scratch-path .build
 
 ## 日志
 
-主 App 日志目录 `~/Library/Logs/Velto/`，各模块调试日志默认关闭，在对应模块页打开：
+调试日志默认关闭，在「通用设置 → 调试日志」打开，一个开关管所有模块；滚动和按键的日志量比较大，排查完记得关掉。主 App 日志目录是 `~/Library/Logs/Velto/`。
 
-| 文件 | 内容 | 开启方式 |
+| 文件 | 内容 | 开发期强制开启的环境变量 |
 | --- | --- | --- |
-| `velto-debug.jsonl` | 手势轨迹和匹配诊断 | 鼠标手势 → 设置 → 调试日志 |
-| `mouse-scroll-debug.log` | 滚轮、平滑队列、合成滚动 | 鼠标控制页 |
-| `window-management.log` | 窗口移动 / 缩放目标和定位 | 窗口管理页或 `VELTO_WINDOW_DEBUG=1` |
-| `switcher-debug.log` | 切换器过滤和异常窗口诊断 | 窗口切换页或 `VELTO_SWITCHER_DEBUG=1` |
-| `input-source-switch.log` | 输入法上下文、规则命中、CJKV 修复 | 输入法切换页或 `VELTO_INPUT_SOURCE_DEBUG=1` |
-| `key-remap.log` | 按键映射命中和 hidutil 改键 | 按键映射页或 `VELTO_KEYREMAP_DEBUG=1` |
-| `screenshot-debug.log` | 截图会话、窗口识别、滚动拼接 | 截图页或 `VELTO_SCREENSHOT_DEBUG=1` |
-| `focus-automation.log` | 专注自动化在用 App 变化、快捷指令运行结果 | 专注自动化页或 `VELTO_FOCUS_DEBUG=1` |
-| `betterfinder-debug.log` | Finder 扩展菜单构建、点击、URL 回调、动作执行（在扩展容器内） | 增强Finder页或 `VELTO_BETTERFINDER_DEBUG=1` |
+| `velto-debug.jsonl` | 手势轨迹和匹配诊断 | — |
+| `mouse-scroll-debug.log` | 滚轮、平滑队列、合成滚动 | — |
+| `window-management.log` | 窗口移动 / 缩放目标和定位 | `VELTO_WINDOW_DEBUG=1` |
+| `switcher-debug.log` | 切换器过滤和异常窗口诊断 | `VELTO_SWITCHER_DEBUG=1` |
+| `input-source-switch.log` | 输入法上下文、规则命中、CJKV 修复 | `VELTO_INPUT_SOURCE_DEBUG=1` |
+| `key-remap.log` | 按键映射命中和 hidutil 改键 | `VELTO_KEYREMAP_DEBUG=1` |
+| `screenshot-debug.log` | 截图会话、窗口识别、滚动拼接 | `VELTO_SCREENSHOT_DEBUG=1` |
+| `focus-automation.log` | 专注自动化在用 App 变化、快捷指令运行结果 | `VELTO_FOCUS_DEBUG=1` |
+| `betterfinder-debug.log` | Finder 扩展菜单构建、点击、URL 回调、动作执行（在扩展容器内） | `VELTO_BETTERFINDER_DEBUG=1` |
 
 除 `betterfinder-debug.log` 外，单个文件超过 5MB 时改名成 `.1`（只留一份旧的），然后从空文件继续写。
 
@@ -410,6 +427,10 @@ docs/
 - 默认 Bundle Identifier 是 `com.face.myapp`，偏好也存在这个域里；公开分发前建议改成自己的反向域名。
 - 仓库没有声明开源许可证，正式公开前需要添加 `LICENSE`。
 
+
+## 第三方代码
+
+截图交互的部分逻辑改编自 [capcap](https://github.com/realskyrin/capcap)，网络接口读取改编自 [Stats](https://github.com/exelban/stats)，声明见 `Resources/ThirdPartyNotices/`（随 App 打包）。
 
 ## 紧急停止
 
