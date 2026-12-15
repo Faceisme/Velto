@@ -27,9 +27,10 @@ final class MouseScrollDebugLogger: @unchecked Sendable {
         stateLock.unlock()
 
         guard didChange, shouldEnable else { return }
-        // 每次开启都从空文件开始:这份日志量大,只看这一轮。
+        // 每次开启都从空文件开始:这份日志量大,只看这一轮。上一轮挪到 `.1`,不删:
+        // 调试日志开着时重启 App 也算一次开启,出问题、复现完再重启的那一轮不能就此没了。
         queue.async { [writer] in
-            writer.remove()
+            writer.startNewFile()
             writer.append(Self.line("session start pid=\(ProcessInfo.processInfo.processIdentifier) bundle=\(Bundle.main.bundleIdentifier ?? "-")"))
         }
     }

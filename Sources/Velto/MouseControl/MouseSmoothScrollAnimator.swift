@@ -258,11 +258,55 @@ final class MouseScrollFilter {
     }
 }
 
+/// 平滑滚动的帧驱动,和它绑定的那块屏。
+struct ScrollDisplayLink {
+    let link: CADisplayLink
+    let displayID: CGDirectDisplayID
+}
+
+/// 什么时候要按当前屏幕重建平滑滚动的 displayLink。
+enum ScrollDisplayLinkHealth {
+    /// 主线程健康检查用。`boundDisplayID` 为 nil 表示现在没有 link(启动时没有屏幕)。
+    static func needsRebuild(boundDisplayID: CGDirectDisplayID?, onlineDisplayIDs: [CGDirectDisplayID]) -> Bool {
+        guard let boundDisplayID else { return !onlineDisplayIDs.isEmpty }
+        return !onlineDisplayIDs.contains(boundDisplayID)
+    }
+
+    /// 在线的显示器,含睡眠中的。睡眠的屏不算掉线,不然每次熄屏都要重建一遍。
+    static func onlineDisplayIDs() -> [CGDirectDisplayID] {
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(0, nil, &count) == .success, count > 0 else { return [] }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetOnlineDisplayList(count, &ids, &count) == .success else { return [] }
+        return Array(ids.prefix(Int(count)))
+    }
+}
+
 final class MouseSmoothScrollAnimator: NSObject, @unchecked Sendable {
     var eventPoster: (CGEvent, pid_t) -> Void = { $0.postToPid($1) }
+    /// 单调时钟,只给 displayLink 停摆判定用。测试替换。
+    var clock: () -> CFTimeInterval = { CACurrentMediaTime() }
+    /// 滚动线程上发现 displayLink 出不了帧时调用,接收方切回主线程按当前屏幕重建。
+    /// 在 tap 启动前设好,之后只读。
+    var onDisplayLinkRebuildNeeded: (@Sendable () -> Void)?
     private let filter = MouseScrollFilter()
     private let phaseState = MouseScrollPhaseState()
     private var displayLink: CADisplayLink?
+
+    /// CADisplayLink 绑在创建时的那块屏上。那块屏没了(外接屏切走输入、没接显示器时系统给的
+    /// 虚拟屏被关掉),link 就再也不回调,对象却还在。2026-12-15 滚轮全失灵就是这样:开机时
+    /// 只有虚拟屏,18:52 DELL 接回来、虚拟屏被关,之后 `submit` 照旧吞掉每个滚轮事件,
+    /// 却一帧都发不出去,点鼠标清状态也没用,只有重启 Velto 才好。
+    ///
+    /// 所以记下 link 最近一次出帧的时间:滚动时它超过 `displayLinkStallThreshold` 没动静,
+    /// 就判它停摆,原事件放行(不平滑,但能滚),同时请主线程重建。link 再出一帧就恢复接管。
+    private var lastFrameTime: CFTimeInterval = 0
+    private var displayLinkRunningSince: CFTimeInterval?
+    private var displayLinkSuspect = false
+    private var lastRebuildRequestTime: CFTimeInterval?
+    /// 120Hz 下约 30 帧。正常 link 取消暂停后一帧内就会回调。
+    private let displayLinkStallThreshold: CFTimeInterval = 0.25
+    private let rebuildRequestInterval: CFTimeInterval = 1.0
 
     /// 单一可变投递上下文:由物理滚动事件拷贝而来,后续每帧合成都复用同一个
     /// CGEvent、就地改写 delta/phase/marker 后投递,避免每帧 clone。仅滚动线程读写。
@@ -309,15 +353,18 @@ final class MouseSmoothScrollAnimator: NSObject, @unchecked Sendable {
     // MARK: - 生命周期(NSScreen 在主线程取,runloop 安装在滚动线程)
 
     /// 主线程调用:`NSScreen` 访问需主线程。返回的 link 尚未加入任何 runloop。
-    func makeDisplayLink() -> CADisplayLink? {
-        guard let screen = NSScreen.main else {
-            NSLog("Velto mouse scroll: NSScreen.main unavailable, CADisplayLink not created")
+    /// 主屏优先;刚重配显示器、还没有主屏时取任意一块。
+    func makeDisplayLink() -> ScrollDisplayLink? {
+        guard let screen = NSScreen.main ?? NSScreen.screens.first,
+              let displayID = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID else {
+            NSLog("Velto mouse scroll: no screen, CADisplayLink not created")
             MouseScrollDebugLogger.shared.log("displayLink create failed reason=no-screen")
             return nil
         }
         let link = screen.displayLink(target: self, selector: #selector(frameTick(_:)))
         link.isPaused = true
-        return link
+        MouseScrollDebugLogger.shared.log("displayLink created display=\(displayID) screen=\(screen.localizedName) fps=\(screen.maximumFramesPerSecond)")
+        return ScrollDisplayLink(link: link, displayID: displayID)
     }
 
     /// 滚动线程调用:把 displayLink 装入本线程 runloop,回调即在本线程触发。
@@ -326,7 +373,30 @@ final class MouseSmoothScrollAnimator: NSObject, @unchecked Sendable {
         scrollThread = thread
         self.displayLink = displayLink
         displayLink?.add(to: RunLoop.current, forMode: .common)
+        resetDisplayLinkWatch()
         MouseScrollDebugLogger.shared.log("displayLink attached available=\(displayLink != nil)")
+    }
+
+    /// 主线程调用:换上按当前屏幕新建的 link(暂停、未入 runloop)。替换在滚动线程上做,
+    /// 旧 link 在那里 invalidate。滚动线程没在跑(tap 停了)就丢掉新 link,下次启动会再建。
+    func replaceDisplayLink(_ link: CADisplayLink?, reason: String) {
+        onScrollThread { [self] in
+            guard let scrollThread, Thread.current === scrollThread else {
+                link?.invalidate()
+                return
+            }
+            let wasRunning = !(displayLink?.isPaused ?? true)
+            displayLink?.invalidate()
+            displayLink = link
+            link?.add(to: RunLoop.current, forMode: .common)
+            displayLinkRunningSince = nil
+            // 动画在半路,或者正怀疑停摆要靠新 link 出帧来确认:接着跑。否则等下一个滚轮。
+            if let link, wasRunning || displayLinkSuspect {
+                link.isPaused = false
+                displayLinkRunningSince = clock()
+            }
+            MouseScrollDebugLogger.shared.log("#\(activeDebugID) displayLink replaced reason=\(reason) available=\(link != nil) wasRunning=\(wasRunning) suspect=\(displayLinkSuspect)")
+        }
     }
 
     /// 滚动线程调用(runloop 退出后):invalidate 打破 CADisplayLink ↔ self 引用环,
@@ -338,12 +408,71 @@ final class MouseSmoothScrollAnimator: NSObject, @unchecked Sendable {
         scrollRunLoop = nil
         scrollThread = nil
         resetState()
+        resetDisplayLinkWatch()
     }
 
     @objc private func frameTick(_ link: CADisplayLink) {
         // targetTimestamp - timestamp 是本帧应跨越的真实时长(一个刷新周期),
         // 用它把每帧推进量换算成帧率无关。
         processing(dt: link.targetTimestamp - link.timestamp)
+    }
+
+    // MARK: - displayLink 停摆判定(滚动线程)
+
+    private func resetDisplayLinkWatch() {
+        lastFrameTime = 0
+        displayLinkRunningSince = nil
+        displayLinkSuspect = false
+        lastRebuildRequestTime = nil
+    }
+
+    private func pauseDisplayLink() {
+        displayLink?.isPaused = true
+        displayLinkRunningSince = nil
+    }
+
+    /// 每帧开头调用:link 还活着。
+    private func noteFrameDelivered() {
+        lastFrameTime = clock()
+        guard displayLinkSuspect else { return }
+        displayLinkSuspect = false
+        NSLog("Velto mouse scroll: CADisplayLink delivering frames again")
+        MouseScrollDebugLogger.shared.log("#\(activeDebugID) displayLink recovered")
+    }
+
+    /// link 能出帧才接管这个滚轮事件;返回 false 时调用方放行原事件。
+    private func displayLinkCanDeliver(now: CFTimeInterval, debugID: UInt64) -> Bool {
+        guard let displayLink else {
+            requestDisplayLinkRebuild(now: now, reason: "unavailable", debugID: debugID)
+            return false
+        }
+        if !displayLinkSuspect, !displayLink.isPaused, let since = displayLinkRunningSince {
+            let silentFor = now - max(since, lastFrameTime)
+            if silentFor > displayLinkStallThreshold {
+                displayLinkSuspect = true
+                NSLog("Velto mouse scroll: CADisplayLink silent for %.3fs while scrolling, passing wheel events through", silentFor)
+                MouseScrollDebugLogger.shared.log("#\(debugID) displayLink stalled silentFor=\(mouseDebugNumber(silentFor)) dropped=(\(mouseDebugPair((buffer.y - current.y, buffer.x - current.x))))")
+                // 攒下的位移一帧都没发出去。link 恢复后也不补,免得页面过一会儿自己滚一大段;
+                // 模拟触控板时顺带给目标 App 发收尾相位。
+                stop()
+            }
+        }
+        guard displayLinkSuspect else { return true }
+        // 怀疑期间原事件放行。link 保持运行当探针:它一出帧就解除怀疑,见 `processing`。
+        if displayLink.isPaused {
+            displayLink.isPaused = false
+            displayLinkRunningSince = now
+        }
+        requestDisplayLinkRebuild(now: now, reason: "stalled", debugID: debugID)
+        MouseScrollDebugLogger.shared.log("#\(debugID) pass-through reason=displayLink-stalled")
+        return false
+    }
+
+    private func requestDisplayLinkRebuild(now: CFTimeInterval, reason: String, debugID: UInt64) {
+        if let last = lastRebuildRequestTime, now - last < rebuildRequestInterval { return }
+        lastRebuildRequestTime = now
+        MouseScrollDebugLogger.shared.log("#\(debugID) displayLink rebuild requested reason=\(reason)")
+        onDisplayLinkRebuildNeeded?()
     }
 
     /// 把控制调用投递到滚动线程串行执行;已在该线程则直接执行。
@@ -367,6 +496,7 @@ final class MouseSmoothScrollAnimator: NSObject, @unchecked Sendable {
         x: Double,
         speedMultiplier: Double
     ) -> Bool {
+        guard displayLinkCanDeliver(now: clock(), debugID: debugID) else { return false }
         guard let template = event.copy() else {
             MouseScrollDebugLogger.shared.log("#\(debugID) capture failed reason=event-copy")
             return false
@@ -472,7 +602,7 @@ final class MouseSmoothScrollAnimator: NSObject, @unchecked Sendable {
     func stop(_ requestedPhase: MouseScrollPhase = .momentumEnd) {
         onScrollThread { [self] in
             let wasRunning = !(displayLink?.isPaused ?? true)
-            displayLink?.isPaused = true
+            pauseDisplayLink()
             let debugID = activeDebugID
             let oldPhase = phaseState.phase
 
@@ -505,6 +635,7 @@ final class MouseSmoothScrollAnimator: NSObject, @unchecked Sendable {
         }
         if displayLink.isPaused {
             displayLink.isPaused = false
+            displayLinkRunningSince = clock()
             MouseScrollDebugLogger.shared.log("#\(activeDebugID) displayLink started")
         }
     }
@@ -588,6 +719,12 @@ final class MouseSmoothScrollAnimator: NSObject, @unchecked Sendable {
     }
 
     func processing(dt: CFTimeInterval) {
+        noteFrameDelivered()
+        // 停摆探针帧,或者状态已经清空:没东西可发,停下 link 等下一个滚轮。
+        guard templateEvent != nil else {
+            pauseDisplayLink()
+            return
+        }
         // 进入/退出截图、扩展选区或完成期间停止旧动画;截图内仍保留竖向平滑。
         if captureSession !== ScrollCaptureKeyTap.current || captureSession?.scrollInputEnabled == false {
             stop()

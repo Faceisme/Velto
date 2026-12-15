@@ -462,7 +462,7 @@ private func framedScrollImage(_ document: CGImage, offset: Int, bodyHeight: Int
   mouse.updatePreferences(preferences)
   func attach() {
     mouse.attachScrollRunLoop(CFRunLoopGetCurrent(), thread: Thread.current,
-                              displayLink: mouse.makeScrollDisplayLink())
+                              displayLink: mouse.makeScrollDisplayLink()?.link)
   }
   attach()
   defer { mouse.detachScrollRunLoop() }
@@ -542,7 +542,7 @@ private func framedScrollImage(_ document: CGImage, offset: Int, bodyHeight: Int
 @Test @MainActor func scrollCaptureInertiaNeverCrossesSessionBoundaries() throws {
   let animator = MouseSmoothScrollAnimator()
   animator.attach(runLoop: CFRunLoopGetCurrent(), thread: Thread.current,
-                  displayLink: animator.makeDisplayLink())
+                  displayLink: animator.makeDisplayLink()?.link)
   defer { animator.detach() }
   var delivered = 0
   animator.eventPoster = { _, _ in delivered += 1 }

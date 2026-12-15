@@ -351,6 +351,10 @@ swift test --no-parallel --scratch-path .build
 
 除 `betterfinder-debug.log` 外，单个文件超过 5MB 时改名成 `.1`（只留一份旧的），然后从空文件继续写。
 
+`mouse-scroll-debug.log` 每次开启都另起一份，开着日志重启 Velto 也算一次开启：上一轮挪到 `mouse-scroll-debug.log.1`，复现完问题再重启的话，去 `.1` 里看。
+
+平滑滚动的帧驱动（CADisplayLink）绑在某一块屏上，那块屏没了就不再出帧：外接屏切走输入、没接显示器时系统给的虚拟屏被关掉都会这样。显示器一变就按当前屏幕重建，健康检查每 10 秒再兜一次底；滚动时 0.25 秒没出帧就放行原始滚轮事件（不平滑，但能滚）。这几件事都会写进系统日志，用 `/usr/bin/log show --last 1d --predicate 'process == "Velto"' | grep "mouse scroll"` 能查到（zsh 里 `log` 是内置命令，要写全路径）。
+
 开发期可以直接从命令行带环境变量启动：
 
 ```bash

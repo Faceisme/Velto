@@ -76,14 +76,24 @@ final class MouseControlController: @unchecked Sendable {
 
     // MARK: - 滚动线程接入(由 EventTapManager 调用)
 
-    /// 在主线程调用:`NSScreen` 访问需主线程。返回未加入 runloop 的 CADisplayLink。
-    func makeScrollDisplayLink() -> CADisplayLink? {
+    /// 在主线程调用:`NSScreen` 访问需主线程。返回未加入 runloop 的 CADisplayLink 和它绑的屏。
+    func makeScrollDisplayLink() -> ScrollDisplayLink? {
         animator.makeDisplayLink()
     }
 
     /// 在滚动线程调用:把 displayLink 装入该线程 runloop,并记录线程身份。
     func attachScrollRunLoop(_ runLoop: CFRunLoop, thread: Thread, displayLink: CADisplayLink?) {
         animator.attach(runLoop: runLoop, thread: thread, displayLink: displayLink)
+    }
+
+    /// 在主线程调用:显示器变了,换掉滚动线程上的 displayLink。
+    func replaceScrollDisplayLink(_ displayLink: CADisplayLink?, reason: String) {
+        animator.replaceDisplayLink(displayLink, reason: reason)
+    }
+
+    /// displayLink 出不了帧时在滚动线程上调用,接收方自己切回主线程重建。tap 启动前设好。
+    func setDisplayLinkRebuildHandler(_ handler: @escaping @Sendable () -> Void) {
+        animator.onDisplayLinkRebuildNeeded = handler
     }
 
     /// 在滚动线程调用(runloop 退出后):invalidate displayLink,打破引用环。

@@ -83,6 +83,36 @@ struct LogFileWriterTests {
     #expect(try String(contentsOf: url, encoding: .utf8) == "二\n")
   }
 
+  /// 滚轮日志每次开启都开新文件。调试日志开着时重启 App 也算开启:上一轮(出问题、
+  /// 复现的那一轮)要留在 `.1`,不能删掉。
+  @Test("开新一轮时上一轮挪到 .1")
+  func startNewFileKeepsPreviousRound() throws {
+    let url = temporaryURL()
+    defer { cleanUp(url) }
+    let archive = url.appendingPathExtension("1")
+    let writer = LogFileWriter(url: url)
+
+    writer.append(Data("上一轮\n".utf8))
+    writer.startNewFile()
+    writer.append(Data("这一轮\n".utf8))
+
+    #expect(try String(contentsOf: archive, encoding: .utf8) == "上一轮\n")
+    #expect(try String(contentsOf: url, encoding: .utf8) == "这一轮\n")
+  }
+
+  @Test("当前没有文件时开新一轮,不动 .1")
+  func startNewFileWithoutCurrentFile() throws {
+    let url = temporaryURL()
+    defer { cleanUp(url) }
+    let archive = url.appendingPathExtension("1")
+    try Data("更早一轮\n".utf8).write(to: archive)
+
+    LogFileWriter(url: url).startNewFile()
+
+    #expect(try String(contentsOf: archive, encoding: .utf8) == "更早一轮\n")
+    #expect(!FileManager.default.fileExists(atPath: url.path))
+  }
+
   @Test("环境变量强制开启时关不掉,开关只报告从关到开")
   func enabledFlag() {
     let log = DebugLogFile(name: "test", fileName: "test-\(UUID().uuidString).log", environmentKey: "VELTO_TEST_UNSET")

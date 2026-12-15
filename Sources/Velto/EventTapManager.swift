@@ -158,8 +158,11 @@ final class EventTapManager: @unchecked Sendable {
     /// 滚动链路的专用 tap。scroll tap 回调、平滑滚动动画(CADisplayLink)与引擎可变状态
     /// 都 affine 到这条线程,与 HID tap 线程对称,把最高频的滚动处理彻底移出主线程。
     private var scrollTap: EventTapHost?
+    /// 平滑滚动 displayLink 绑的显示器。只在主线程读写(start / stop / 屏幕变化 / 健康检查)。
+    private var scrollDisplayID: CGDirectDisplayID?
 
     private var activationObserver: NSObjectProtocol?
+    private var screenObserver: NSObjectProtocol?
     private var storeObserver: NSObjectProtocol?
     private var betterFinderObserver: NSObjectProtocol?
     private var keyRemapObserver: NSObjectProtocol?
@@ -220,6 +223,16 @@ final class EventTapManager: @unchecked Sendable {
             self.performOnTapThread { [weak self] in
                 self?.gestureEngine.updateLastFrontmostApplication(app)
             }
+        }
+
+        // 平滑滚动的 displayLink 绑在创建时的那块屏上,那块屏一没(外接屏切输入、虚拟屏被关)
+        // 它就不再出帧。显示器一变就按当前屏幕重建。
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.rebuildScrollDisplayLink(reason: "screen-parameters")
         }
 
         storeObserver = NotificationCenter.default.addObserver(
@@ -292,6 +305,9 @@ final class EventTapManager: @unchecked Sendable {
     deinit {
         if let activationObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(activationObserver)
+        }
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
         }
         if let storeObserver {
             NotificationCenter.default.removeObserver(storeObserver)
@@ -385,6 +401,7 @@ final class EventTapManager: @unchecked Sendable {
         )
         switch action {
         case .keep:
+            if running { checkScrollDisplayLink() }
             return running
         case .start:
             break
@@ -498,7 +515,14 @@ final class EventTapManager: @unchecked Sendable {
         // CADisplayLink 必须在主线程访问 NSScreen 创建;创建后随线程一起带到滚动
         // 线程,在那条 runloop 上 add(to:),回调即在滚动线程触发。一次性交接,用
         // 盒子越过线程闭包的边界(CADisplayLink 非 Sendable)。
-        let displayLinkBox = UncheckedSendableBox(mouseControlController.makeScrollDisplayLink())
+        let made = mouseControlController.makeScrollDisplayLink()
+        scrollDisplayID = made?.displayID
+        let displayLinkBox = UncheckedSendableBox(made?.link)
+        // 滚动线程发现 link 出不了帧:回主线程按当前屏幕重建。闭包写在这个非隔离方法里,
+        // 不会被推断成 MainActor,在滚动线程上调用不触发隔离检查。
+        mouseControlController.setDisplayLinkRebuildHandler { [weak self] in
+            DispatchQueue.main.async { self?.rebuildScrollDisplayLink(reason: "stalled") }
+        }
         tap.onThreadStart = { [weak self] runLoop in
             self?.mouseControlController.attachScrollRunLoop(
                 runLoop,
@@ -514,7 +538,12 @@ final class EventTapManager: @unchecked Sendable {
             self?.mouseControlController.stopSmoothScroll()
         }
 
-        guard tap.start() else { return false }
+        guard tap.start() else {
+            // 线程没起来,link 没装进任何 runloop;它持有 animator,不放就漏。
+            made?.link.invalidate()
+            scrollDisplayID = nil
+            return false
+        }
         scrollTap = tap
         return true
     }
@@ -523,6 +552,32 @@ final class EventTapManager: @unchecked Sendable {
         mouseControlController.stopSmoothScroll()
         scrollTap?.stop(waitForThread: true)
         scrollTap = nil
+        scrollDisplayID = nil
+    }
+
+    /// 主线程。按当前屏幕重建平滑滚动的 displayLink,交给滚动线程换上。
+    /// 触发:屏幕参数变化、滚动线程发现 link 停摆、健康检查发现它绑的屏已经不在线。
+    private func rebuildScrollDisplayLink(reason: String) {
+        guard scrollTap != nil else { return }
+        let previous = scrollDisplayID
+        let made = mouseControlController.makeScrollDisplayLink()
+        scrollDisplayID = made?.displayID
+        mouseControlController.replaceScrollDisplayLink(made?.link, reason: reason)
+        let describe: (CGDirectDisplayID?) -> String = { $0.map { String($0) } ?? "-" }
+        NSLog("Velto mouse scroll: CADisplayLink rebuilt reason=%@ display %@ -> %@",
+              reason, describe(previous), describe(scrollDisplayID))
+        WindowManagementDebugLog.log("平滑滚动 displayLink 重建(\(reason)):显示器 \(describe(previous)) → \(describe(scrollDisplayID))")
+    }
+
+    /// 健康检查兜底:屏幕变化的通知漏了,或者启动时没有屏幕、link 没建起来。
+    /// 一块屏都没有时建不了,不用每 10 秒试一遍,等屏幕出现的通知。
+    private func checkScrollDisplayLink() {
+        guard scrollTap != nil, !NSScreen.screens.isEmpty else { return }
+        let online = ScrollDisplayLinkHealth.onlineDisplayIDs()
+        guard ScrollDisplayLinkHealth.needsRebuild(boundDisplayID: scrollDisplayID, onlineDisplayIDs: online) else {
+            return
+        }
+        rebuildScrollDisplayLink(reason: "health")
     }
 
     // MARK: - Cross-thread helpers

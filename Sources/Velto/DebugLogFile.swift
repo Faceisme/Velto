@@ -46,6 +46,16 @@ final class LogFileWriter: @unchecked Sendable {
         try? FileManager.default.removeItem(at: url)
     }
 
+    /// 开新一轮:当前文件改名成 `.1`(覆盖上一份),之后从空文件写。当前没有文件时
+    /// 什么都不动,`.1` 里的上一轮还留着。
+    func startNewFile() {
+        lock.lock()
+        defer { lock.unlock() }
+        closeHandle()
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        rotate()
+    }
+
     /// 文件被删掉(用户清理日志)后旧句柄写的是没人看得见的 inode,要重新打开。
     private func currentHandle() -> FileHandle? {
         if let handle {
