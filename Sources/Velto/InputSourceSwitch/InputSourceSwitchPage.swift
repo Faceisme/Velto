@@ -104,7 +104,14 @@ struct InputSourceSwitchPage: View {
         subtitle: "中文输入法打字时,, . ; ' [ ] 等标点直接输出英文字符;带 ⌘⌃⌥ 的快捷键不受影响。",
         isOn: bind(\.forceEnglishPunctuationEnabled)
       )
+      SettingsRow(
+        "屏蔽 Shift 切换中英文",
+        subtitle: "中文输入法下单独按 Shift 不再切换中英文;大写、快捷键、Shift 点选不受影响。请在输入法处于中文状态时打开。",
+        isOn: bind(\.blockShiftToggleEnabled)
+      )
     }
+
+    if prefs.blockShiftToggleEnabled { shiftToggleAllowedSection }
 
     SettingsSection("兼容性") {
       SettingsRow(
@@ -127,6 +134,37 @@ struct InputSourceSwitchPage: View {
           Button("打开键盘设置") { PermissionManager.openKeyboardSettings() }
             .buttonStyle(.bordered)
         }
+      }
+    }
+  }
+
+  private var shiftToggleAllowedSection: some View {
+    let apps = prefs.shiftToggleAllowedApps
+    return SettingsSection("屏蔽 Shift 切换 · 白名单 App") {
+      if apps.isEmpty {
+        EmptyRow("没有白名单。要用双击 Shift 的 App(如 IntelliJ IDEA)加进来,在它里面就不屏蔽 Shift。")
+      }
+      ForEach(apps, id: \.self) { bundleID in
+        BundleAppRow(bundleID: bundleID, title: InstalledApp.displayName(forBundleID: bundleID)) {
+          DeleteIconButton {
+            store.updatePreferences { $0.inputSourceSwitch.shiftToggleAllowedApps.removeAll { $0 == bundleID } }
+          }
+        }
+      }
+    } accessory: {
+      AddAppMenu(
+        excludedBundleIDs: Set(apps),
+        panelTitle: "选择不屏蔽 Shift 的 App",
+        onPick: addShiftToggleAllowedApp
+      )
+    }
+  }
+
+  private func addShiftToggleAllowedApp(appURL url: URL) {
+    guard let bundleID = Bundle(url: url)?.bundleIdentifier else { return }
+    store.updatePreferences { p in
+      if !p.inputSourceSwitch.shiftToggleAllowedApps.contains(bundleID) {
+        p.inputSourceSwitch.shiftToggleAllowedApps.append(bundleID)
       }
     }
   }

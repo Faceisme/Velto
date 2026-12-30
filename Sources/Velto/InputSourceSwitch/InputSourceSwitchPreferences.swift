@@ -150,6 +150,10 @@ struct InputSourceSwitchPreferences: Codable, Equatable {
   /// 打字时,标点键直接输出英文字符。默认关(改输出行为属于侵入式,必须显式开);
   /// 独立于 enabled 总开关。曾做过按应用勾选的粒度,用户明确不要 —— 别加回来。
   var forceEnglishPunctuationEnabled: Bool = false
+  /// 屏蔽中文输入法「单独按 Shift 切换中英文」。默认关;独立于 enabled 总开关。
+  var blockShiftToggleEnabled: Bool = false
+  /// 上一项的白名单(bundle id):这些 App 在前台时不屏蔽,如靠双击 Shift 搜索的 IDEA。
+  var shiftToggleAllowedApps: [String] = []
   /// 应用分组:按分组管理应用,一个分组一个输入法。
   var appGroups: [InputSourceAppGroup] = []
   var browserRules: [InputSourceBrowserRule] = []
@@ -173,6 +177,8 @@ struct InputSourceSwitchPreferences: Codable, Equatable {
     cjkFixStrategy = try c.decodeField(InputSourceCJKFixStrategy.self, forKey: .cjkFixStrategy, in: decoder) ?? d.cjkFixStrategy
     enabledBrowserBundleIDs = try c.decodeField(Set<String>.self, forKey: .enabledBrowserBundleIDs, in: decoder) ?? d.enabledBrowserBundleIDs
     forceEnglishPunctuationEnabled = try c.decodeField(Bool.self, forKey: .forceEnglishPunctuationEnabled, in: decoder) ?? d.forceEnglishPunctuationEnabled
+    blockShiftToggleEnabled = try c.decodeField(Bool.self, forKey: .blockShiftToggleEnabled, in: decoder) ?? d.blockShiftToggleEnabled
+    shiftToggleAllowedApps = try c.decodeField([String].self, forKey: .shiftToggleAllowedApps, in: decoder) ?? d.shiftToggleAllowedApps
     appGroups = try c.decodeField([InputSourceAppGroup].self, forKey: .appGroups, in: decoder) ?? d.appGroups
     browserRules = try c.decodeField([InputSourceBrowserRule].self, forKey: .browserRules, in: decoder) ?? d.browserRules
 

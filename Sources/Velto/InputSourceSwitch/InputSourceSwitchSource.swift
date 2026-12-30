@@ -22,6 +22,10 @@ struct InputSourceInfo: Identifiable, Equatable {
     return sourceID
   }
 
+  var isChinese: Bool {
+    sourceLanguages.first?.lowercased().hasPrefix("zh") ?? false
+  }
+
   /// 是否中日韩越输入法 —— 决定切换后是否需要 CJKV 二次确认。
   var isCJKV: Bool {
     guard let first = sourceLanguages.first?.lowercased() else { return false }

@@ -67,6 +67,11 @@ protocol PunctuationInput: InputModule {
     func noteMouseDown()
 }
 
+protocol ShiftToggleInput: InputModule {
+    func handleFlagsChanged(event: CGEvent) -> Bool
+    func releaseHeldShift()
+}
+
 protocol MouseTriggerInput: InputModule {
     func handleTriggerEvent(type: CGEventType, event: CGEvent, normalizedFlags: UInt64) -> Bool
 }
@@ -109,6 +114,7 @@ extension ScreenshotShortcutController: GlobalShortcutInput {
 
 extension KeyRemapController: KeyRemapInput {}
 extension InputSourcePunctuationController: PunctuationInput {}
+extension InputSourceShiftToggleBlocker: ShiftToggleInput {}
 extension MouseControlController: MouseTriggerInput {}
 extension GestureEngine: GestureInput {}
 extension WindowShortcutController: WindowShortcutInput {}
@@ -128,6 +134,7 @@ final class InputDispatcher {
     struct Modules {
         let keyRemap: any KeyRemapInput
         let punctuation: any PunctuationInput
+        let shiftToggle: any ShiftToggleInput
         let mouseControl: any MouseTriggerInput
         let gesture: any GestureInput
         let betterFinder: any GlobalShortcutInput
@@ -196,7 +203,12 @@ final class InputDispatcher {
         case .flagsChanged:
             return flagsChanged(event, raw)
         case .keyDown:
-            return keyDown(event, raw)
+            if keyDown(event, raw) { return true }
+            // 按键要放行给 App:扣着的 Shift 得先补发。自己合成的按键自带修饰标记,不用补。
+            if !InputEventOrigin(event).isSynthesizedKeyboard {
+                modules.shiftToggle.releaseHeldShift()
+            }
+            return false
         case .keyUp:
             return keyUp(event, raw)
         default:
@@ -352,7 +364,8 @@ final class InputDispatcher {
             return true
         }
         guard !modules.gesture.isHandlingRightMouse else {
-            return false
+            // 手势期间也要看到:手势前扣住的 Shift 可能在这时松开。
+            return modules.shiftToggle.handleFlagsChanged(event: event)
         }
         // 鼠标控制不受窗口管理开关影响,先处理;内容缩放 / 拖窗修饰键归窗口管理,
         // 受总开关门控。
@@ -361,7 +374,8 @@ final class InputDispatcher {
             modules.contentZoom.handleFlagsChanged(normalizedFlags: raw)
             modules.windowDrag.handleFlagsChanged(event: event, normalizedFlags: raw)
         }
-        return consumed
+        // 放在最后:只对 App 藏起 Shift,Velto 自己的修饰键功能照常看到。
+        return consumed || modules.shiftToggle.handleFlagsChanged(event: event)
     }
 
     private func keyDown(_ event: CGEvent, _ raw: UInt64) -> Bool {

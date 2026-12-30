@@ -149,6 +149,7 @@ final class EventTapManager: @unchecked Sendable {
     private let keyRemapController = KeyRemapController()
     private let screenshotShortcutController = ScreenshotShortcutController()
     private let inputSourcePunctuationController = InputSourcePunctuationController()
+    private let shiftToggleBlocker = InputSourceShiftToggleBlocker()
 
     private let dispatcher: InputDispatcher
 
@@ -180,6 +181,7 @@ final class EventTapManager: @unchecked Sendable {
         self.dispatcher = InputDispatcher(modules: .init(
             keyRemap: keyRemapController,
             punctuation: inputSourcePunctuationController,
+            shiftToggle: shiftToggleBlocker,
             mouseControl: mouseControlController,
             gesture: gestureEngine,
             betterFinder: betterFinderShortcutController,
@@ -196,16 +198,17 @@ final class EventTapManager: @unchecked Sendable {
         inputSourcePunctuationController.setActive(
             store.preferences.inputSourceSwitch.forceEnglishPunctuationEnabled
         )
-        let punctuationSnapshot = Self.currentPunctuationSnapshot()
-        inputSourcePunctuationController.setCurrentInputSourceIsCJKV(punctuationSnapshot.isCJKV)
-        inputSourcePunctuationController.setCurrentInputSourceProcessID(punctuationSnapshot.imePID)
+        shiftToggleBlocker.setActive(store.preferences.inputSourceSwitch.blockShiftToggleEnabled)
+        shiftToggleBlocker.setAllowedApps(Set(store.preferences.inputSourceSwitch.shiftToggleAllowedApps))
+        shiftToggleBlocker.setFrontmostBundleID(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
+        applyInputSourceSnapshot(Self.currentInputSourceSnapshot())
 
         // 必须 deliverImmediately:block 版 addObserver 默认 coalesce,而 AppKit 在 Velto 失活时
         // 挂起分布式通知 —— 打开过一次设置窗口再切走,输入法变更就再也收不到,CJKV 快照冻结在
         // 旧值,强制英文标点时灵时不灵(2026-10 探针实测)。回调在注册所在的主线程。
         DistributedNotificationCenter.default().addObserver(
             self,
-            selector: #selector(syncPunctuationInputSourceSnapshot),
+            selector: #selector(syncInputSourceSnapshot),
             name: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
             object: nil,
             suspensionBehavior: .deliverImmediately
@@ -220,8 +223,10 @@ final class EventTapManager: @unchecked Sendable {
                   let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
                 return
             }
+            let bundleID = app.bundleIdentifier
             self.performOnTapThread { [weak self] in
                 self?.gestureEngine.updateLastFrontmostApplication(app)
+                self?.shiftToggleBlocker.setFrontmostBundleID(bundleID)
             }
         }
 
@@ -365,6 +370,9 @@ final class EventTapManager: @unchecked Sendable {
         }
         tap.onDisabled = { [weak self] type in
             self?.handleTapDisabled(type)
+        }
+        shiftToggleBlocker.postBeforeCurrentEvent = { [weak tap] event in
+            tap?.postBeforeCurrentEvent(event)
         }
 
         guard tap.start() else {
@@ -617,32 +625,50 @@ final class EventTapManager: @unchecked Sendable {
             self?.gestureEngine.updatePreferences(preferences)
         }
 
-        // 强制英文标点是全局开关,一变立刻同步快照。
-        guard change.changed(\.inputSourceSwitch.forceEnglishPunctuationEnabled) else { return }
+        // 强制英文标点、屏蔽 Shift 切换(含白名单)一变立刻同步快照。
+        guard change.changed(\.inputSourceSwitch.forceEnglishPunctuationEnabled)
+            || change.changed(\.inputSourceSwitch.blockShiftToggleEnabled)
+            || change.changed(\.inputSourceSwitch.shiftToggleAllowedApps) else { return }
         let punctuationActive = preferences.inputSourceSwitch.forceEnglishPunctuationEnabled
-        let punctuationSnapshot = Self.currentPunctuationSnapshot()
+        let shiftBlockActive = preferences.inputSourceSwitch.blockShiftToggleEnabled
+        let shiftAllowedApps = Set(preferences.inputSourceSwitch.shiftToggleAllowedApps)
+        let snapshot = Self.currentInputSourceSnapshot()
         performOnTapThread { [weak self] in
             self?.inputSourcePunctuationController.setActive(punctuationActive)
-            self?.inputSourcePunctuationController.setCurrentInputSourceIsCJKV(punctuationSnapshot.isCJKV)
-            self?.inputSourcePunctuationController.setCurrentInputSourceProcessID(punctuationSnapshot.imePID)
+            self?.shiftToggleBlocker.setActive(shiftBlockActive)
+            self?.shiftToggleBlocker.setAllowedApps(shiftAllowedApps)
+            self?.applyInputSourceSnapshot(snapshot)
         }
     }
 
-    /// 强制英文标点需要的当前输入法快照:是否 CJKV + 宿主进程 PID(查候选窗在屏用)。
+    /// 强制英文标点和屏蔽 Shift 切换需要的当前输入法信息。
+    private struct InputSourceSnapshot {
+        var isCJKV = false
+        var isChinese = false
+        /// 宿主进程,查候选窗在屏用。
+        var imePID: pid_t?
+    }
+
     /// 只能在主线程调(TIS + NSRunningApplication)。
-    private static func currentPunctuationSnapshot() -> (isCJKV: Bool, imePID: pid_t?) {
-        guard let info = InputSourceCatalog.current(), info.isCJKV else { return (false, nil) }
+    private static func currentInputSourceSnapshot() -> InputSourceSnapshot {
+        guard let info = InputSourceCatalog.current(), info.isCJKV else { return InputSourceSnapshot() }
         let pid = info.bundleID.flatMap {
             NSRunningApplication.runningApplications(withBundleIdentifier: $0).first?.processIdentifier
         }
-        return (true, pid)
+        return InputSourceSnapshot(isCJKV: true, isChinese: info.isChinese, imePID: pid)
     }
 
-    @objc private func syncPunctuationInputSourceSnapshot() {
-        let snapshot = Self.currentPunctuationSnapshot()
+    /// 在 tap 线程调用(init 里 tap 还没启动,主线程直接调)。
+    private func applyInputSourceSnapshot(_ snapshot: InputSourceSnapshot) {
+        inputSourcePunctuationController.setCurrentInputSourceIsCJKV(snapshot.isCJKV)
+        inputSourcePunctuationController.setCurrentInputSourceProcessID(snapshot.imePID)
+        shiftToggleBlocker.setCurrentInputSourceIsChinese(snapshot.isChinese)
+    }
+
+    @objc private func syncInputSourceSnapshot() {
+        let snapshot = Self.currentInputSourceSnapshot()
         performOnTapThread { [weak self] in
-            self?.inputSourcePunctuationController.setCurrentInputSourceIsCJKV(snapshot.isCJKV)
-            self?.inputSourcePunctuationController.setCurrentInputSourceProcessID(snapshot.imePID)
+            self?.applyInputSourceSnapshot(snapshot)
         }
     }
 

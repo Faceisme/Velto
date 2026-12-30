@@ -40,6 +40,8 @@ final class EventTapHost: @unchecked Sendable {
     private var runLoop: CFRunLoop?
     private var thread: Thread?
     private var threadStopped: DispatchSemaphore?
+    /// 只在回调期间有值,只在 tap 线程读写。
+    private var currentProxy: CGEventTapProxy?
 
     init(
         name: String,
@@ -153,6 +155,13 @@ final class EventTapHost: @unchecked Sendable {
         CFRunLoopWakeUp(runLoop)
     }
 
+    /// 把 `event` 插到当前回调正在处理的事件前面,不会再进入本 tap。只能在 handler 里调用。
+    /// 用 `CGEvent.post` 会排到已经在队列里的事件后面,打字快时顺序会乱。
+    func postBeforeCurrentEvent(_ event: CGEvent) {
+        guard let currentProxy else { return }
+        event.tapPostEvent(currentProxy)
+    }
+
     /// tap 还在但被停用时试着重新启用,返回 tap 是否在正常工作。
     func ensureEnabled() -> Bool {
         lock.lock()
@@ -195,8 +204,11 @@ final class EventTapHost: @unchecked Sendable {
         return Unmanaged.passUnretained(event)
     }
 
-    private static let callback: CGEventTapCallBack = { _, type, event, refcon in
+    private static let callback: CGEventTapCallBack = { proxy, type, event, refcon in
         guard let refcon else { return Unmanaged.passUnretained(event) }
-        return Unmanaged<EventTapHost>.fromOpaque(refcon).takeUnretainedValue().handle(type: type, event: event)
+        let host = Unmanaged<EventTapHost>.fromOpaque(refcon).takeUnretainedValue()
+        host.currentProxy = proxy
+        defer { host.currentProxy = nil }
+        return host.handle(type: type, event: event)
     }
 }
