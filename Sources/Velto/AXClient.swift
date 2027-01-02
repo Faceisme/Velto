@@ -56,12 +56,19 @@ enum AXClient {
         value(attribute, of: element) as? Bool
     }
 
-    static func element(_ attribute: String, of element: AXUIElement) -> AXUIElement? {
+    /// `timeout` 设在返回的元素上。元素不继承父元素的超时,不设就是进程全局那 0.1s。
+    static func element(
+        _ attribute: String, of element: AXUIElement, timeout: Float? = nil
+    ) -> AXUIElement? {
         guard let value = value(attribute, of: element),
               CFGetTypeID(value) == AXUIElementGetTypeID() else {
             return nil
         }
-        return (value as! AXUIElement)
+        let found = value as! AXUIElement
+        if let timeout {
+            AXUIElementSetMessagingTimeout(found, timeout)
+        }
+        return found
     }
 
     static func elements(_ attribute: String, of element: AXUIElement) -> [AXUIElement]? {

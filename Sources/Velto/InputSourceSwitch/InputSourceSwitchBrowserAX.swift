@@ -11,18 +11,38 @@ struct BrowserPageContext: Equatable {
 enum BrowserAXReader {
   /// DFS 深度上限 —— AX 树异常时防爆栈/卡死。
   private static let maxDepth = 60
+  /// 进程全局的 0.1s 是给命中测试的,Chrome 开标签页、加载大页面时会越过它(压测约 1%)。
+  /// 读超时会被当成「不在网页上」,输入法切走又切回。这里在后台队列,等得起。
+  private static let timeout = AXCallQueue.appMessagingTimeout
 
   static func readContext(pid: pid_t, engine: BrowserEngine) -> BrowserPageContext {
-    let app = AXClient.application(pid: pid)
-    guard let window = AXClient.element(kAXFocusedWindowAttribute, of: app) else {
+    let app = AXClient.application(pid: pid, timeout: timeout)
+    guard let window = AXClient.element(kAXFocusedWindowAttribute, of: app, timeout: timeout) else {
       return BrowserPageContext(url: nil, addressBarFocused: false)
     }
-    let url = findWebAreaURL(in: window, depth: 0)
+    let url = pageURL(app: app, focusedWindow: window)
     let focused = isAddressBarFocused(app: app, engine: engine)
     return BrowserPageContext(url: url, addressBarFocused: focused)
   }
 
   // MARK: - URL
+
+  /// 当前标签页的网址。
+  ///
+  /// 先读窗口的 AXDocument,Chrome 一直提供。它的网页内容(AXWebArea)平时不暴露,要等别的
+  /// 程序读过一次 Chrome 的 AXRole 才打开,打开后每次翻页也会消失一下(2027-01-02 实测)。
+  /// 只找 AXWebArea 的话,网址规则灵不灵全看运气。
+  /// 焦点在书签气泡、标签页搜索里时,焦点窗口的 AXDocument 是空串,改问主窗口。
+  /// Safari 不提供 AXDocument,它的 AXWebArea 一直都在。
+  private static func pageURL(app: AXUIElement, focusedWindow: AXUIElement) -> URL? {
+    let document = AXClient.url(kAXDocumentAttribute, of: focusedWindow)
+      ?? AXClient.element(kAXMainWindowAttribute, of: app, timeout: timeout)
+        .flatMap { AXClient.url(kAXDocumentAttribute, of: $0) }
+    if let document {
+      return isIgnoredScheme(document) ? nil : normalize(document)
+    }
+    return findWebAreaURL(in: focusedWindow, depth: 0)
+  }
 
   /// DFS 找 role == AXWebArea,读它的 AXURL。
   private static func findWebAreaURL(in element: AXUIElement, depth: Int) -> URL? {
@@ -56,7 +76,8 @@ enum BrowserAXReader {
   /// 判定焦点元素是否地址栏。这是已知脆弱区:靠 role/subrole + 每家浏览器的
   /// identifier 启发式。失效时退化为"不在地址栏",最坏是地址栏没切到默认,不会切错。
   private static func isAddressBarFocused(app: AXUIElement, engine: BrowserEngine) -> Bool {
-    guard let focused = AXClient.element(kAXFocusedUIElementAttribute, of: app) else { return false }
+    guard let focused = AXClient.element(kAXFocusedUIElementAttribute, of: app, timeout: timeout)
+    else { return false }
     let role = AXClient.role(of: focused)
     guard role == "AXTextField" || role == "AXComboBox" else { return false }
     let identifier = AXClient.string("AXIdentifier", of: focused) ?? ""
