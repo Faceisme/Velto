@@ -19,11 +19,13 @@ enum InputSourceRestoreStrategy: String, Codable, CaseIterable, Hashable {
 enum InputSourceCJKFixStrategy: String, Codable, CaseIterable, Hashable {
   case previousInputSourceShortcut
   case temporaryInputWindow
+  case directActivation
 
   var displayName: String {
     switch self {
     case .previousInputSourceShortcut: return "模拟「上一个输入法」快捷键"
     case .temporaryInputWindow: return "临时输入窗口"
+    case .directActivation: return "直接激活(实验性)"
     }
   }
 }

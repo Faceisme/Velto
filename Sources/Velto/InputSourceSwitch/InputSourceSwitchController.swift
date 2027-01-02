@@ -159,6 +159,7 @@ final class InputSourceSwitchController {
     let generation = programmaticSwitchGeneration
     InputSourceSwitchSelector.select(
       persistentID: targetID,
+      pid: ctx.pid,
       cjkFixEnabled: prefs.cjkFixEnabled,
       cjkFixStrategy: prefs.cjkFixStrategy
     )
@@ -273,8 +274,11 @@ final class InputSourceSwitchController {
   }
 
   private func applyUserInputSourceChange() {
+    guard running else { return }
+    // 刚切过去就被改走时提前补切。要在下面的抑制判断之前:被改走正发生在抑制期内。
+    InputSourceSwitchSelector.inputSourceDidChange()
     let prefs = ConfigStore.shared.preferences.inputSourceSwitch
-    guard running, !isApplyingProgrammaticSwitch,
+    guard !isApplyingProgrammaticSwitch,
           prefs.restoreStrategy == .restorePreviouslyUsed,
           let ctx = lastContext, ctx.kind != .addressBar,
           let current = InputSourceCatalog.current()?.id

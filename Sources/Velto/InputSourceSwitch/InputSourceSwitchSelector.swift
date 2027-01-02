@@ -28,6 +28,8 @@ enum InputSourceSwitchSelector {
   private static let temporaryWindowActivationSuppressionDuration: TimeInterval = 0.5
 
   @MainActor private static var pendingWorkItems: [DispatchWorkItem] = []
+  @MainActor private static var landingWatch: InputSourceLandingWatch?
+  @MainActor private static var directActivation: InputSourceDirectActivation.Ticket?
   @MainActor private static var temporaryWindow: NSWindow?
   @MainActor private static var temporaryWindowPreviousApp: NSRunningApplication?
   @MainActor private static var temporaryWindowActivationSuppressionEndTime: TimeInterval = 0
@@ -36,11 +38,11 @@ enum InputSourceSwitchSelector {
   /// 合成键盘事件的抑制窗口。部分 flagsChanged 事件不一定保留 userData,用 PID + 时间兜底。
   private nonisolated(unsafe) static var syntheticEventEndTime: TimeInterval = 0
 
-  /// 还有没跑完的切换步骤(CJKV 修复序列、落地校验、临时窗口)。跑完或被作废的会从
+  /// 还有没跑完的切换步骤(CJKV 修复序列、直接激活、落地校验、临时窗口)。跑完或被作废的会从
   /// pendingWorkItems 里移除。
   @MainActor
   static var hasPendingWork: Bool {
-    !pendingWorkItems.isEmpty || temporaryWindow != nil
+    !pendingWorkItems.isEmpty || temporaryWindow != nil || directActivation != nil
   }
 
   @MainActor
@@ -66,11 +68,12 @@ enum InputSourceSwitchSelector {
   }
 
   /// 切到指定持久化 ID 的输入法。返回是否成功发起切换(同步发起即算成功,
-  /// CJKV 修复的后续步骤异步进行)。
+  /// CJKV 修复的后续步骤异步进行)。`pid` 是要切换的前台进程,只有直接激活用得到。
   @discardableResult
   @MainActor
   static func select(
     persistentID: String,
+    pid: pid_t,
     cjkFixEnabled: Bool,
     cjkFixStrategy: InputSourceCJKFixStrategy
   ) -> Bool {
@@ -87,7 +90,10 @@ enum InputSourceSwitchSelector {
     // 无从校验。豆包等重型 IME 激活早期的"假成功"由 CJKV 修复里的 0.2s 校验兜底处理,不靠延时。
     guard cjkFixEnabled, isCJKV else {
       let ok = plainSelect(target, id: persistentID)
-      if ok { scheduleLandingVerification(targetID: persistentID) }
+      if ok {
+        landingWatch = InputSourceLandingWatch(targetID: persistentID, now: uptime)
+        scheduleLandingVerification(targetID: persistentID)
+      }
       return ok
     }
 
@@ -96,8 +102,12 @@ enum InputSourceSwitchSelector {
       return switchCJKVWithPreviousShortcut(target: target, targetID: persistentID)
     case .temporaryInputWindow:
       return switchCJKVWithTemporaryWindow(target: target, targetID: persistentID)
+    case .directActivation:
+      return switchCJKVWithDirectActivation(target: target, targetID: persistentID, pid: pid)
     }
   }
+
+  private static var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
   /// 纯 TISSelectInputSource。
   @discardableResult
@@ -137,6 +147,71 @@ enum InputSourceSwitchSelector {
       guard retriesLeft > 0 else { return }
       scheduleLandingVerification(targetID: targetID, retriesLeft: retriesLeft - 1)
     }
+  }
+
+  /// 系统通知输入法变了,由 Controller 转来。观察期内发现被改走,就排一次补切。
+  @MainActor
+  static func inputSourceDidChange() {
+    guard let watch = landingWatch else { return }
+    correctLandingIfNeeded(after: watch.correctionDelay)
+  }
+
+  @MainActor
+  private static func correctLandingIfNeeded(after delay: TimeInterval) {
+    guard landingWatch?.claimCorrection(currentID: InputSourceCatalog.current()?.id, now: uptime) == true,
+          let watch = landingWatch
+    else { return }
+    scheduleWorkItem(after: delay) {
+      guard InputSourceCatalog.current()?.id != watch.targetID,
+            let source = InputSourceCatalog.tisInputSource(forID: watch.targetID)
+      else {
+        landingWatch?.correctionFinished()
+        return
+      }
+      InputSourceSwitchDebugLog.log("刚切完就被改走,补切 → \(watch.targetID)")
+      guard let pid = watch.directPID, let request = InputSourceDirectActivation.requestData(for: source) else {
+        landingWatch?.correctionFinished()
+        _ = TISSelectInputSource(source)
+        return
+      }
+      // 失败了也不在这里改用 TIS:这么早用 TIS 只会让图标好看,留给 1.2 秒的落地校验。
+      directActivation = InputSourceDirectActivation.activate(request, pid: pid) { result in
+        directActivation = nil
+        landingWatch?.correctionFinished()
+        InputSourceSwitchDebugLog.log("补切:直接激活 pid=\(pid) → \(result)")
+      }
+    }
+  }
+
+  // MARK: - CJKV 修复:直接激活
+
+  @MainActor
+  private static func switchCJKVWithDirectActivation(
+    target: TISInputSource, targetID: String, pid: pid_t
+  ) -> Bool {
+    // 不管走哪条路,1.2 秒后都要确认真的停在目标上。
+    defer { scheduleLandingVerification(targetID: targetID) }
+    guard let request = InputSourceDirectActivation.requestData(for: target) else {
+      InputSourceSwitchDebugLog.log("cjk-fix 直接激活不可用,改用普通切换 id=\(targetID)")
+      landingWatch = InputSourceLandingWatch(targetID: targetID, now: uptime)
+      return plainSelect(target, id: targetID)
+    }
+    directActivation = InputSourceDirectActivation.activate(request, pid: pid) { result in
+      directActivation = nil
+      InputSourceSwitchDebugLog.log("cjk-fix 直接激活 pid=\(pid) id=\(targetID) → \(result)")
+      // 观察期从真正切完开始算。
+      switch result {
+      case .success:
+        landingWatch = InputSourceLandingWatch(targetID: targetID, directPID: pid, now: uptime)
+        // 回复到达之前的变化没人看着,主动看一眼。
+        scheduleWorkItem(after: InputSourceLandingWatch.directDelay) { correctLandingIfNeeded(after: 0) }
+      case .failure(let error):
+        guard !error.mayStillLand, let source = InputSourceCatalog.tisInputSource(forID: targetID) else { return }
+        plainSelect(source, id: targetID)
+        landingWatch = InputSourceLandingWatch(targetID: targetID, now: uptime)
+      }
+    }
+    return true
   }
 
   // MARK: - CJKV 修复:bounce + 选上一个 + Command 轻点 + 兜底重选
@@ -367,6 +442,9 @@ enum InputSourceSwitchSelector {
     closeTemporaryWindow(restorePrevious: true)
     pendingWorkItems.forEach { $0.cancel() }
     pendingWorkItems.removeAll()
+    landingWatch = nil
+    directActivation?.cancel()
+    directActivation = nil
   }
 
   @MainActor

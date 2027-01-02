@@ -11,6 +11,8 @@ struct InputSourceContext: Equatable {
   }
   var kind: Kind
   var bundleID: String
+  /// 前台进程。直接激活要把请求发给它。
+  var pid: pid_t
   var url: URL?
 
   /// cache key / 日志用 ID。
@@ -101,24 +103,24 @@ final class InputSourceContextMonitor {
           // 结果就过期了 —— 不能回灌:否则会发出一个已不在前台的浏览器上下文,触发一次错误
           // 切换,还会 cancel 掉新 app 正在跑的切换/校验序列。仅当该浏览器仍在前台才采纳。
           guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
-          self.emitBrowserContext(bundleID: bundleID, page: ctx)
+          self.emitBrowserContext(bundleID: bundleID, pid: pid, page: ctx)
         }
       }
     } else {
       teardownAXObserver()
       reschedulePoll(isBrowserFront: false)
-      onContextChange?(InputSourceContext(kind: .app, bundleID: bundleID, url: nil))
+      onContextChange?(InputSourceContext(kind: .app, bundleID: bundleID, pid: pid, url: nil))
     }
   }
 
-  private func emitBrowserContext(bundleID: String, page: BrowserPageContext) {
+  private func emitBrowserContext(bundleID: String, pid: pid_t, page: BrowserPageContext) {
     if page.addressBarFocused {
-      onContextChange?(InputSourceContext(kind: .addressBar, bundleID: bundleID, url: page.url))
+      onContextChange?(InputSourceContext(kind: .addressBar, bundleID: bundleID, pid: pid, url: page.url))
     } else if let url = page.url {
-      onContextChange?(InputSourceContext(kind: .website, bundleID: bundleID, url: url))
+      onContextChange?(InputSourceContext(kind: .website, bundleID: bundleID, pid: pid, url: url))
     } else {
       // 取不到 URL:当成普通 App 处理(不强切)。
-      onContextChange?(InputSourceContext(kind: .app, bundleID: bundleID, url: nil))
+      onContextChange?(InputSourceContext(kind: .app, bundleID: bundleID, pid: pid, url: nil))
     }
   }
 

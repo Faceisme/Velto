@@ -122,7 +122,7 @@ struct InputSourceSwitchPage: View {
       // 修复关着时 selector 根本不看修复方式,置灰免得误以为改了有用。
       SettingsRow(
         title: "CJKV 修复方式",
-        subtitle: "模拟快捷键不抢焦点;切换焦点会短暂激活 Velto,但对 macOS 26/CJKV 更强。"
+        subtitle: "模拟快捷键不抢焦点;临时窗口会短暂激活 Velto,但对 macOS 26/CJKV 更强;直接激活由前台 App 自己切换,不抢焦点也不模拟按键,但依赖系统私有接口。"
       ) {
         enumPicker(\.cjkFixStrategy, cases: InputSourceCJKFixStrategy.allCases) { $0.displayName }
       }
@@ -133,6 +133,13 @@ struct InputSourceSwitchPage: View {
         SettingsRow(title: "系统未配置「选择上一个输入法」快捷键", subtitle: "该策略依赖此系统快捷键,请到键盘设置开启。") {
           Button("打开键盘设置") { PermissionManager.openKeyboardSettings() }
             .buttonStyle(.bordered)
+        }
+      }
+      if prefs.cjkFixEnabled,
+         prefs.cjkFixStrategy == .directActivation,
+         !InputSourceDirectActivation.isAvailable {
+        SettingsRow(title: "当前系统不支持直接激活", subtitle: "找不到需要的系统接口,切换时会改用普通方式。请换一种修复方式。") {
+          EmptyView()
         }
       }
     }
