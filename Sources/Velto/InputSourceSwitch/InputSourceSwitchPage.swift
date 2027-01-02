@@ -99,9 +99,6 @@ struct InputSourceSwitchPage: View {
       SettingsRow(title: "切回 App / 网站时", subtitle: "用默认,还是恢复上次在该上下文用过的输入法。") {
         enumPicker(\.restoreStrategy, cases: InputSourceRestoreStrategy.allCases) { $0.displayName }
       }
-      SettingsRow(title: "浏览器地址栏默认输入法", subtitle: "地址栏聚焦时切到它(常用于切英文)。") {
-        sourcePicker(bind(\.browserAddressDefaultInputSourceID))
-      }
       SettingsRow(
         "强制英文标点",
         subtitle: "中文输入法打字时,, . ; ' [ ] 等标点直接输出英文字符;带 ⌘⌃⌥ 的快捷键不受影响。",
@@ -252,6 +249,12 @@ struct InputSourceSwitchPage: View {
             } }
           ))
         }
+      }
+    }
+
+    SettingsSection("地址栏") {
+      SettingsRow(title: "浏览器地址栏默认输入法", subtitle: "地址栏聚焦时切到它(常用于切英文)。") {
+        sourcePicker(bind(\.browserAddressDefaultInputSourceID))
       }
     }
 
