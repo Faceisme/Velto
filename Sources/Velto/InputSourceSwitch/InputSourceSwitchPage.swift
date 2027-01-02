@@ -27,6 +27,8 @@ struct InputSourceSwitchPage: View {
   @State private var importTargetRole: InputSourceGroupRole?
   @State private var sources = InputSourceCatalog.all()
   @State private var installedBrowsers = SupportedBrowserCatalog.installed()
+  /// 系统设置的镜像,不是 Velto 偏好;进页时重读,跟上用户在别处的改动。
+  @State private var systemIndicatorHidden = SystemInputSourceIndicator.isHidden()
 
   private var prefs: InputSourceSwitchPreferences { store.preferences.inputSourceSwitch }
 
@@ -66,6 +68,7 @@ struct InputSourceSwitchPage: View {
     .onAppear {
       sources = InputSourceCatalog.all()
       installedBrowsers = SupportedBrowserCatalog.installed()
+      systemIndicatorHidden = SystemInputSourceIndicator.isHidden()
     }
     .onReceive(DistributedNotificationCenter.default().publisher(
       for: Notification.Name(kTISNotifyEnabledKeyboardInputSourcesChanged as String)
@@ -108,6 +111,17 @@ struct InputSourceSwitchPage: View {
         "屏蔽 Shift 切换中英文",
         subtitle: "中文输入法下单独按 Shift 不再切换中英文;大写、快捷键、Shift 点选不受影响。请在输入法处于中文状态时打开。",
         isOn: bind(\.blockShiftToggleEnabled)
+      )
+      SettingsRow(
+        "隐藏系统输入法气泡",
+        subtitle: "光标旁不再弹出 macOS 自带的输入法气泡。这是系统全局设置,重新打开 App 或注销后生效。",
+        isOn: Binding(
+          get: { systemIndicatorHidden },
+          set: {
+            SystemInputSourceIndicator.setHidden($0)
+            systemIndicatorHidden = SystemInputSourceIndicator.isHidden()
+          }
+        )
       )
     }
 
